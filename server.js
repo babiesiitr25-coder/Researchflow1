@@ -201,6 +201,14 @@ async function initialize() {
   await q(`CREATE TABLE IF NOT EXISTS users(id SERIAL PRIMARY KEY,email TEXT NOT NULL UNIQUE,name TEXT NOT NULL,password_hash TEXT NOT NULL,role TEXT NOT NULL DEFAULT 'owner',created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
   await q(`ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check`);
   await q(`CREATE TABLE IF NOT EXISTS workspaces(id SERIAL PRIMARY KEY,name VARCHAR(150) NOT NULL,invite_code VARCHAR(32) UNIQUE NOT NULL,created_at TIMESTAMP DEFAULT NOW())`);
+  await q(`CREATE TABLE IF NOT EXISTS library_projects (
+    workspace_id integer NOT NULL REFERENCES workspaces ON DELETE CASCADE,
+    name varchar(80) NOT NULL, PRIMARY KEY(workspace_id,name));
+    CREATE TABLE IF NOT EXISTS library_collections (
+    workspace_id integer NOT NULL REFERENCES workspaces ON DELETE CASCADE,
+    name varchar(80) NOT NULL, project varchar(80),
+    PRIMARY KEY(workspace_id,name),
+    FOREIGN KEY(workspace_id,project) REFERENCES library_projects(workspace_id,name));`);
   await q(`CREATE TABLE IF NOT EXISTS workspace_members(workspace_id INTEGER REFERENCES workspaces(id) ON DELETE CASCADE,user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,role VARCHAR(20) DEFAULT 'member',joined_at TIMESTAMP DEFAULT NOW(),PRIMARY KEY(workspace_id,user_id))`);
   await q(`CREATE TABLE IF NOT EXISTS invitations(id SERIAL PRIMARY KEY,workspace_id INTEGER REFERENCES workspaces(id) ON DELETE CASCADE,email TEXT NOT NULL,token_hash TEXT NOT NULL UNIQUE,created_by INTEGER REFERENCES users(id),expires_at TIMESTAMPTZ NOT NULL,used_at TIMESTAMPTZ)`);
   await q(`CREATE TABLE IF NOT EXISTS tasks(id SERIAL PRIMARY KEY,workspace_id INTEGER REFERENCES workspaces(id) ON DELETE CASCADE,title TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',phase TEXT NOT NULL DEFAULT 'Other',status TEXT NOT NULL DEFAULT 'To do',priority TEXT NOT NULL DEFAULT 'Medium',assignee_id INTEGER REFERENCES users(id) ON DELETE SET NULL,due_date DATE,created_by INTEGER REFERENCES users(id),updated_at TIMESTAMPTZ DEFAULT NOW(),created_at TIMESTAMPTZ DEFAULT NOW())`);
@@ -768,10 +776,33 @@ function workspaceRoutes({ app, required, transaction, pool, activity, checkReco
 
 workspaceRoutes({app,required,transaction,pool,activity,checkRecord,normalTask,statuses,err});
 
+app.post('/api/library/organization', required, async (req,res,next)=>{
+  try {
+    const {kind,name,project}=req.body;
+    const ws=req.workspaceId;
+    if(!['project','collection','move'].includes(kind)||typeof name!=='string'||!name.trim()||name.length>80)
+      return err(res,'Enter a name of 1–80 characters');
+    if(project!=null && (typeof project!=='string'||project.length>80))return err(res,'Invalid project');
+    await transaction(async c=>{
+      if(kind==='project'){
+        await c.query('INSERT INTO library_projects(workspace_id,name) VALUES($1,$2) ON CONFLICT DO NOTHING',[ws,name.trim()]);
+      }else{
+        if(project && !(await c.query('SELECT 1 FROM library_projects WHERE workspace_id=$1 AND name=$2',[ws,project])).rowCount)
+          throw Object.assign(new Error('Unknown project'),{status:400});
+        const conflict=kind==='move'?'DO UPDATE SET project=EXCLUDED.project':'DO NOTHING';
+        const result=await c.query('INSERT INTO library_collections(workspace_id,name,project) VALUES($1,$2,$3) ON CONFLICT(workspace_id,name) '+conflict,[ws,name.trim(),project||null]);
+        if(!result.rowCount)throw Object.assign(new Error('A collection with this name already exists'),{status:409});
+      }
+      await activity(c,ws,req.session.userId,(kind==='move'?'Moved collection':kind==='project'?'Created project':'Created collection')+' '+name.trim());
+    });
+    res.json({ok:true});
+  }catch(e){next(e);}
+});
+
 app.get('/api/dashboard', required, async (req, res, next) => {
   try {
     const wsId = req.workspaceId;
-    const [tasks, notes, files, activities, members, deps, comments, runs, limits] = await Promise.all([
+    const [tasks, notes, files, activities, members, deps, comments, runs, limits, projects, collections] = await Promise.all([
       q(
         `SELECT t.*,to_char(t.start_date,'YYYY-MM-DD') AS start_date,ARRAY(SELECT source_id FROM task_sources WHERE task_id=t.id) AS source_ids,to_char(t.due_date,'YYYY-MM-DD') AS due_date,u.name AS assignee_name
          FROM tasks t LEFT JOIN users u ON t.assignee_id=u.id
@@ -815,10 +846,13 @@ app.get('/api/dashboard', required, async (req, res, next) => {
       ,q('SELECT d.* FROM task_dependencies d JOIN tasks t ON t.id=d.successor WHERE t.workspace_id=$1',[wsId]),
       q('SELECT c.*,u.name FROM task_comments c JOIN tasks t ON t.id=c.task_id JOIN users u ON u.id=c.author_id WHERE t.workspace_id=$1 ORDER BY c.id',[wsId]),
       q('SELECT r.* FROM experiment_runs r JOIN tasks t ON t.id=r.task_id WHERE t.workspace_id=$1 ORDER BY r.id',[wsId]),
-      q('SELECT status,capacity FROM board_limits WHERE workspace_id=$1',[wsId])
+      q('SELECT status,capacity FROM board_limits WHERE workspace_id=$1',[wsId]),
+      q('SELECT name FROM library_projects WHERE workspace_id=$1 ORDER BY name',[wsId]),
+      q('SELECT name,project FROM library_collections WHERE workspace_id=$1 ORDER BY name',[wsId])
     ]);
     res.json({
       velocity:(await q("SELECT phase,count(DISTINCT task_id)::int completed FROM task_status_events WHERE workspace_id=$1 AND status='Done' AND created_at>=now()-interval '7 days' GROUP BY phase",[wsId])).rows,
+      libraryProjects:projects.rows.map(p=>p.name),libraryCollections:collections.rows,
       dependencies:deps.rows,comments:comments.rows,runs:runs.rows,limits:limits.rows,
       workspace: req.workspace,
       maxSeats: MAX_SEATS,
