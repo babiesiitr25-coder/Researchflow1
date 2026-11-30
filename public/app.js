@@ -623,7 +623,7 @@ function libraryState() {
   const key = personalKey('library');
   if (key !== libraryScope) {
     libraryScope = key;
-    library = {project:'',collection:'', tag:'', flags:new Set(), group:'None (Flat List)', sort:'Newest First', collapsed:new Set(), strip:true};
+    library = {project:'',collection:'', tag:'', flags:new Set(), group:'None (Flat List)', sort:'Newest First', collapsed:new Set(), strip:false};
   }
   return library;
 }
@@ -632,7 +632,7 @@ const fileOrganization = f => f.citation_meta?.library || {};
 const fileCollections = f => fileOrganization(f).collections || [];
 const libNames = () => [...new Set([...libDefaults,...(state.data.libraryCollections||[]).map(c=>c.name),...readPersonal('empty-collections',[]),...state.data.files.flatMap(fileCollections)])];
 const collectionProject = name => (state.data.libraryCollections||[]).find(c=>c.name===name)?.project || '';
-const projectFiles = (file,project) => fileCollections(file).some(name=>collectionProject(name)===project);
+const projectFiles = (file,project) => (fileOrganization(file).projects||[]).includes(project)||fileCollections(file).some(name=>collectionProject(name)===project);
 const writeOrganization = (kind,name,project) => api('/library/organization',{method:'POST',body:{kind,name,project}});
 const fileExt = f => f.original_name.split('.').pop().toLowerCase();
 const canCite = f => !/^(inp|dat|csv|xlsx?|odb|log|sta|msg|json|zip|py)$/.test(fileExt(f));
@@ -655,7 +655,7 @@ function filteredFiles(){
 function groupLabels(f){
   switch(libraryState().group){
     case 'Project':{
-      const projects=[...new Set(fileCollections(f).map(collectionProject).filter(Boolean))];
+      const projects=[...new Set([...(fileOrganization(f).projects||[]),...fileCollections(f).map(collectionProject).filter(Boolean)])];
       return projects.length?projects:['Outside projects'];
     }
     case 'Project Phase':return [f.project_phase||'Other'];
@@ -716,6 +716,50 @@ function libBulk(){
   ${count>=2?'<button class="lib-chip" id="compare-selected-btn">Compare side by side</button>':''}${libButton('bib','','Export BibTeX')}<button class="lib-chip" data-lib-action="compare" ${count<2?'disabled':''}>Compare in AI Agent</button>
   ${libWritable()?'<button class="lib-chip danger" data-lib-action="delete">Delete Selected</button>':''}<button class="lib-chip" id="clear-selected-btn">Clear selection</button></aside>`;
 }
+function projectNavigation(all){
+  const l=libraryState(),projects=state.data.libraryProjects||[];
+  if(!l.project){
+    return `<section class="lib-project-home"><header><h2>Projects</h2>${libWritable()?libButton('new-project','','+ New Project'):''}</header><nav aria-label="Library projects" class="project-grid">
+    ${projects.map((p,i)=>{
+      const count=all.filter(f=>projectFiles(f,p)).length,collections=libNames().filter(n=>collectionProject(n)===p).length;
+      return `<button class="project-tile accent-${i%4}" data-lib-action="project" data-value="${esc(p)}"><i aria-hidden="true"></i><span><strong>${esc(p)}</strong><small>${collections} collection${collections===1?'':'s'} · ${count} file${count===1?'':'s'}</small></span></button>`;
+    }).join('')}</nav></section>`;
+  }
+  const files=all.filter(f=>projectFiles(f,l.project)),counts=new Map();
+  for(const f of files){const phase=f.project_phase||'Other';counts.set(phase,(counts.get(phase)||0)+1);}
+  const main=['Literature review','Numerical','Analysis','Validation','Writing'];
+  const more=phases.filter(p=>!main.includes(p));
+  function section(p,i){
+    const title=p==='Literature review'?'Literature Review':p;
+    return `<button class="subsection accent-${i%4}" data-lib-action="subsection" data-value="${esc(p)}" aria-pressed="${state.libPhaseFilter===p}"><span class="section-mark" aria-hidden="true"></span><span>${esc(title)}</span><b>${counts.get(p)||0}</b></button>`;
+  }
+  return `<section class="lib-project-detail"><button class="lib-back" data-lib-action="project" data-value="">‹ All projects</button>
+  <header><div><h2>${esc(l.project)}</h2><small>${files.length} project files</small></div>
+  ${libWritable()?libButton('add-project-files','','+ Add existing files'):''}</header>
+  <nav aria-label="Project subsections"><div class="sub-head"><strong>Subsections</strong>
+  ${state.libPhaseFilter!=='All'?libButton('subsection','All','Show all subsections'):''}</div>
+  <div class="sub-grid">${main.map(section).join('')}</div>
+  <details class="more-sections" ${more.includes(state.libPhaseFilter)?'open':''}><summary>More subsections</summary><div class="sub-grid">${more.map(section).join('')}</div></details></nav></section>`;
+}
+function addProjectFiles(){
+  const project=library.project,phase=state.libPhaseFilter;
+  const eligible=state.data.files.filter(f=>!projectFiles(f,project)||(phase!=='All'&&(f.project_phase||'Other')!==phase));
+  const dlg=libDialog('Add files to '+(phase==='All'?project:phase),`<form><p>${esc(project)}${phase==='All'?'':' / '+esc(phase)}${phase==='All'?'':'. Adding files sets their project phase to '+esc(phase)+'.'}</p>
+    <input class="field" type="search" aria-label="Find files to add" placeholder="Find a file">
+    <div class="lib-pick">${eligible.map(f=>`<label><input type="checkbox" value="${f.id}"> ${esc(f.original_name)}</label>`).join('')||'All workspace files are already here.'}</div>
+    <button class="button solid" disabled>Add selected files</button></form>`);
+  const form=dlg.querySelector('form'),submit=form.querySelector('button');
+  form.oninput=e=>{
+    if(e.target.type==='search')for(const label of form.querySelectorAll('.lib-pick label'))label.hidden=!label.textContent.toLowerCase().includes(e.target.value.toLowerCase());
+    submit.disabled=!form.querySelector('input:checked');
+  };
+  form.onsubmit=async e=>{
+    e.preventDefault();submit.disabled=true;
+    const ids=Array.from(form.querySelectorAll('input:checked'),el=>Number(el.value));
+    dlg.close();await libBatch(ids,id=>libPatch(id,{library:{addProject:project},...(phase==='All'?{}:{project_phase:phase})}));
+  };
+}
+
 function filesPage(){
   const l=libraryState(),all=state.data.files,shown=filteredFiles(),freq=new Map();
   for(const f of all)for(const t of new Set(f.tags||[]))freq.set(t,(freq.get(t)||0)+1);
@@ -727,21 +771,20 @@ function filesPage(){
   <button id="browse-files" title="Upload research files up to 15 MiB each" class="button solid">+ Upload Files</button><input type="file" multiple hidden id="file-input" accept=".pdf,.docx,.xlsx,.csv,.txt,.md,.json,.inp,.dat,.log,.sta,.msg,.odb,.py,.png,.jpg,.jpeg,.zip">
   <input id="source-identifier" class="field" aria-label="Import DOI / arXiv ID" placeholder="Import DOI / arXiv ID"><button class="button secondary" id="import-reference">Import</button></div>
   <div id="upload-feedback" role="status">${uploadFeedback()}</div>
-  <nav class="lib-projects" aria-label="Library projects"><strong>Projects</strong>
-  ${libButton('project','','All projects',!l.project)}
-  ${(state.data.libraryProjects||[]).map(p=>libButton('project',p,p+' · '+all.filter(f=>projectFiles(f,p)).length,l.project===p)).join('')}
-  ${libWritable()?libButton('new-project','','+ New Project'):''}</nav>
+  ${projectNavigation(all)}
   <div class="lib-strip"><button class="lib-title" data-lib-action="strip" aria-expanded="${l.strip}">${l.strip?'▾':'▸'} Collections</button>
   ${l.strip?libButton('collection','',l.project?'All project files':'All Files',!l.collection&&!l.flags.has('Pinned'))+libButton('flag','Pinned','★ Starred / Pinned',l.flags.has('Pinned'))+libNames().filter(n=>!l.project||collectionProject(n)===l.project).map(n=>libButton('collection',n,n,l.collection===n)).join('')+(libWritable()?libButton('new','','+ New Collection')+(l.project?libButton('move-in','','Move collection here'):''):''):''}</div>
   <div class="lib-searchline"><div class="lib-find"><input id="lib-search" class="field" type="search" autocomplete="off" aria-label="Search library" placeholder="Search files, tags, notes or authors   /" value="${esc(state.libSearch)}"><div id="lib-suggest"></div></div>
-  <select id="lib-status-filter" class="field" aria-label="Filter by reading status"><option value="All">All statuses</option>${libOptions(readingStatuses,state.libStatusFilter)}</select>
-  <select id="lib-phase-filter" class="field" aria-label="Filter by project phase"><option value="All">All phases</option>${libOptions(phases,state.libPhaseFilter)}</select></div>
+  <details class="lib-filter-menu"><summary>Filters</summary><div class="lib-filter-panel">  <select id="lib-status-filter" class="field" aria-label="Filter by reading status"><option value="All">All statuses</option>${libOptions(readingStatuses,state.libStatusFilter)}</select>
+  <select id="lib-phase-filter" class="field" aria-label="Filter by project phase"><option value="All">All phases</option>${libOptions(phases,state.libPhaseFilter)}</select>
   <div class="lib-chips">${top.map(([t])=>libButton('tag',t,'#'+t,l.tag===t)).join('')}${['Has Notes','Pinned','Unreviewed'].map(flag).join('')}</div>
+  </div></details></div>
+  <div class="lib-chips">${top.slice(0,3).map(([t])=>libButton('tag',t,'#'+t,l.tag===t)).join('')}${flag('Pinned')}</div>
   <div id="lib-active" class="lib-chips">${libActive()}</div>
   <div class="lib-view"><strong id="lib-count">${shown.length} of ${all.length} files</strong>
   <label>Sort <select class="lib-pill" id="lib-sort">${libOptions(libSorts,l.sort)}</select></label><label>Group by <select class="lib-pill" id="lib-group">${libOptions(libGroups,l.group)}</select></label>
   <button class="lib-chip ${state.libView==='list'?'chosen':''}" data-lib-view="list">List View</button><button class="lib-chip ${state.libView==='matrix'?'chosen':''}" data-lib-view="matrix">Literature Matrix</button></div>
-  <div id="lib-files-target">${groupedLibrary(shown)}</div></section>${libBulk()}${renderActiveReviewDrawer()}${renderComparisonPanel()}`;
+  <div id="lib-files-target">${!shown.length&&l.project&&!state.libSearch&&!l.flags.size&&!l.tag&&!l.collection&&state.libStatusFilter==='All'?empty('▤',state.libPhaseFilter==='All'?'No files in this project yet':'No files in '+state.libPhaseFilter+' yet',libWritable()?'Add existing files or upload a file to this subsection.':'Files added by your team will appear here.'):groupedLibrary(shown)}</div></section>${libBulk()}${renderActiveReviewDrawer()}${renderComparisonPanel()}`;
 }
 function libSuggestions(){
   const q=state.libSearch.trim().toLowerCase(),box=$('lib-suggest');
@@ -837,8 +880,10 @@ document.addEventListener('click',async e=>{
         await writeOrganization('move',name,l.project);l.collection='';await reload({quiet:true});
       });return;
     }
-    if(a==='project'){l.project=v;l.collection='';}
-    if(a==='remove-project'){l.project='';l.collection='';}
+    if(a==='project'){l.project=v;l.collection='';state.libPhaseFilter='All';l.flags.clear();l.tag=state.libSearch='';state.libStatusFilter='All';l.collapsed.clear();}
+    if(a==='subsection'){state.libPhaseFilter=v===state.libPhaseFilter?'All':v;l.collection='';}
+    if(a==='add-project-files'){addProjectFiles();return;}
+    if(a==='remove-project'){l.project='';l.collection='';state.libPhaseFilter='All';}
     if(a==='delete'){if(confirm('Permanently delete '+ids.length+' selected file(s)?'))await libBatch(ids,id=>api('/files/'+id,{method:'DELETE'}));return;}
     if(a==='bib'){
       const files=state.data.files.filter(f=>ids.includes(f.id)&&canCite(f));
@@ -907,6 +952,19 @@ libraryStyle.textContent=`.lib-shell{position:relative;padding:clamp(12px,2vw,26
 .lib-modal,.lib-drawer{color:#173e40;border:1px solid #c7d6d3;background:white;max-width:96vw;padding:22px;box-shadow:0 8px 35px #15353430}.lib-modal{border-radius:12px;width:360px}.lib-drawer{position:fixed;inset:0 0 0 auto;margin:0;width:min(440px,96vw);height:100dvh;max-height:100dvh;overflow:auto}.lib-drawer::backdrop,.lib-modal::backdrop{background:#143b3c45}.lib-drawer header,.lib-modal header{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}.lib-drawer h2,.lib-modal h2{font-size:1.22rem;overflow-wrap:anywhere}.lib-drawer dt{font-weight:650;margin-top:8px}.lib-drawer dd{margin:0;overflow-wrap:anywhere;white-space:pre-wrap}.lib-drawer fieldset{min-width:0;border:0;padding:0}.lib-drawer label,.lib-modal label{display:block;margin:10px 0}.lib-drawer footer{margin-top:15px}.lib-dropping .lib-shell:after{content:"Drop files to upload";display:grid;place-items:center;position:fixed;inset:10%;z-index:15;background:#e5f6f2ef;border:2px dashed #358578;border-radius:16px;pointer-events:none;font-size:1.5rem;font-weight:650}
 @keyframes lib-rise{from{bottom:-35px;opacity:0}}
 @media(max-width:980px){.lib-row{flex-wrap:wrap}.lib-tools{justify-content:flex-end;flex:1 1 100%}.lib-bulk{bottom:65px}.lib-info{min-width:45%}}
+.lib-project-home,.lib-project-detail{padding:20px 0 10px}.lib-project-home header,.lib-project-detail header,.sub-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.lib-project-home h2,.lib-project-detail h2{margin:0;font-size:1.27rem;letter-spacing:-.025em}
+.project-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:12px;margin-top:12px}
+.accent-0{--ink:#1a6659;--wash:#e2f2e9;--edge:#b3d7c4}.accent-1{--ink:#495a92;--wash:#e9edf9;--edge:#c4cce3}.accent-2{--ink:#8b5730;--wash:#fbefe2;--edge:#e8cfb3}.accent-3{--ink:#78496b;--wash:#f6eaf0;--edge:#dfc4d1}
+.project-tile{display:flex;align-items:center;gap:18px;position:relative;min-width:0;padding:20px 18px;text-align:left;cursor:pointer;border:1px solid var(--edge);border-radius:12px;background:linear-gradient(115deg,var(--wash),#fff 160%);color:var(--ink);font:inherit}
+.project-tile:hover,.subsection:hover{box-shadow:0 3px 12px #173e4014;border-color:var(--ink)}.project-tile strong{display:block;font-size:1.08rem;overflow-wrap:anywhere}.project-tile small,.lib-project-detail header small{display:block;margin-top:4px;font-size:.8rem;color:#435b59}
+.project-tile i{position:relative;display:block;width:46px;height:33px;flex:0 0 46px;background:var(--ink);border-radius:4px 5px 6px 6px;transform:rotate(-5deg);box-shadow:2px 3px 0 var(--edge)}
+.project-tile i:before,.project-tile i:after{content:"";position:absolute}.project-tile i:before{background:var(--ink);width:20px;height:7px;left:0;top:-5px;border-radius:4px 7px 0 0}.project-tile i:after{left:6px;right:6px;top:5px;height:3px;border-radius:2px;background:var(--wash)}
+.lib-back{border:0;background:none;color:#38675f;font:inherit;cursor:pointer;padding:0 0 9px}.lib-project-detail header{padding-bottom:16px}.lib-project-detail nav{padding:13px 14px;border:1px solid #d8e7e2;background:#f5faf8;border-radius:12px}.sub-head{font-size:.88rem;margin-bottom:10px}
+.sub-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr));gap:7px}.subsection{display:flex;align-items:center;gap:8px;min-width:0;padding:9px 10px;border:1px solid #dce6e2;border-radius:7px;background:white;font:inherit;font-size:.85rem;text-align:left;color:#22423e;cursor:pointer}
+.subsection[aria-pressed=true]{border-color:var(--ink);background:var(--wash);color:var(--ink);font-weight:650}.subsection b{margin-left:auto;color:var(--ink);font-size:.78rem}.section-mark{height:14px;width:4px;background:var(--ink);border-radius:3px}.more-sections summary,.lib-filter-menu summary{cursor:pointer;font-size:.82rem;font-weight:600}.more-sections summary{margin-top:9px;color:#466c62}.more-sections[open] .sub-grid{margin-top:8px}
+.lib-strip{padding:8px 0 11px}.lib-searchline{gap:8px}.lib-filter-menu{position:relative}.lib-filter-menu summary{padding:9px 14px;border:1px solid #cddbd7;border-radius:7px;color:#315e55}.lib-filter-panel{position:absolute;right:0;z-index:7;background:white;box-shadow:0 8px 26px #183e3b24;border:1px solid #cddbd7;border-radius:10px;padding:14px;width:min(330px,85vw)}.lib-filter-panel select{margin-bottom:9px}
+.lib-pick{max-height:46vh;overflow:auto;margin:12px 0}.lib-pick label{display:flex;gap:8px;align-items:baseline;overflow-wrap:anywhere}.lib-pick label[hidden]{display:none}.lib-shell .lib-view{margin-top:6px}
+@media(max-width:600px){.project-tile{padding:13px}.project-grid{grid-template-columns:1fr}.sub-grid{grid-template-columns:1fr 1fr}.lib-tools{justify-content:flex-start}.lib-project-detail header{align-items:flex-start}}
 @media(prefers-reduced-motion:reduce){.lib-bulk{animation:none}}
 `;
 document.head.append(libraryStyle);
@@ -1213,6 +1271,7 @@ async function uploadFiles(files) {
   const list = Array.from(files);
   const workspace = state.workspace.id;
   const phase = state.libPhaseFilter;
+  const {project,collection}=libraryState();
   const report = {workspace, total:list.length, done:0, current:'', failures:[]};
   uploadReport = report;
   uploading = true;
@@ -1230,6 +1289,8 @@ async function uploadFiles(files) {
         if (!/\.(pdf|docx|xlsx|csv|txt|md|json|inp|dat|log|sta|msg|odb|py|png|jpg|jpeg|zip)$/i.test(file.name)) throw Error('unsupported file type');
         const form = new FormData();
         form.append('file', file);
+        if(project)form.append('project',project);
+        if(collection)form.append('collection',collection);
         if (phase !== 'All') form.append('project_phase', phase);
         await api('/files', {method:'POST', body:form, form:true});
         report.done++;
