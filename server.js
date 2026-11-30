@@ -803,6 +803,78 @@ app.post('/api/library/organization', required, async (req,res,next)=>{
   }catch(e){next(e);}
 });
 
+app.post('/api/library/tags',required,async(req,res,next)=>{
+  const {workspaceId,ids,tags}=req.body;
+  if(workspaceId!==req.workspaceId)return err(res,'Workspace changed',409);
+  if(!Array.isArray(ids)||!ids.length||ids.length>200||!ids.every(Number.isSafeInteger)||
+     !Array.isArray(tags)||!tags.length||tags.length>25||tags.some(t=>typeof t!=='string'||!t.trim()||t.length>40))return err(res,'Choose files and enter valid tags of up to 40 characters');
+  try{
+    await transaction(async c=>{
+      const {rows}=await c.query('SELECT id,tags FROM research_files WHERE workspace_id=$1 AND id=ANY($2::int[]) ORDER BY id FOR UPDATE',[workspaceId,ids]);
+      if(rows.length!==new Set(ids).size)throw Object.assign(Error('Selection changed'),{status:409});
+      for(const file of rows){
+        const merged=[...new Set([...(file.tags||[]),...tags.map(t=>t.trim())])];
+        if(merged.length>25)throw Object.assign(Error('A selected file would exceed 25 tags'),{status:400});
+        await c.query('UPDATE research_files SET tags=$1 WHERE workspace_id=$2 AND id=$3',[merged,workspaceId,file.id]);
+      }
+      await activity(c,workspaceId,req.session.userId,'Tagged '+rows.length+' library files');
+    });
+    res.json({ok:true});
+  }catch(e){next(e);}
+});
+
+// Compute deletion scope from PostgreSQL, including files beyond the dashboard limit.
+app.post('/api/library/manage', required, async (req,res,next)=>{
+  const {mode,project,ids,preview,token,confirmation,workspaceId}=req.body;
+  const ws=req.workspaceId;
+  if(workspaceId!==ws)return err(res,'The active workspace changed. Reopen the dialog.',409);
+  if(!['reset','project','selected'].includes(mode))return err(res,'Unknown operation');
+  if(mode==='reset' && req.workspace.role!=='owner')return err(res,'Workspace owner access required',403);
+  if(mode==='project' && (typeof project!=='string'||!project||project.length>80))return err(res,'Invalid project');
+  if(mode==='selected' && (!Array.isArray(ids)||!ids.length||ids.length>200||!ids.every(Number.isSafeInteger)))return err(res,'Invalid file selection');
+  if(preview!==true && mode==='reset' && confirmation!=='DELETE ALL')return err(res,'Type DELETE ALL to reset the library');
+  try{
+    const result=await transaction(async c=>{
+      await c.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
+      const projects=(await c.query('SELECT name FROM library_projects WHERE workspace_id=$1 ORDER BY name',[ws])).rows;
+      const collections=(await c.query('SELECT name,project FROM library_collections WHERE workspace_id=$1 ORDER BY name',[ws])).rows;
+      if(mode==='project' && !projects.some(p=>p.name===project))throw Object.assign(Error('Project no longer exists'),{status:409});
+      let sql='SELECT id FROM research_files WHERE workspace_id=$1';
+      const params=[ws];
+      if(mode==='project'){
+        sql+=" AND (citation_meta->'library'->'projects' ? $2 OR citation_meta->'library'->'collections' ?| $3::text[])";
+        params.push(project,collections.filter(c=>c.project===project).map(c=>c.name));
+      }
+      if(mode==='selected'){sql+=' AND id=ANY($2::int[])';params.push(ids);}
+      const files=(await c.query(sql+' ORDER BY id',params)).rows.map(f=>f.id);
+      if(mode==='selected' && files.length!==new Set(ids).size)throw Object.assign(Error('Selection changed. Refresh the library.'),{status:409});
+      const affectedProjects=mode==='reset'?projects:projects.filter(p=>mode==='project' && p.name===project);
+      const affectedCollections=mode==='reset'?collections:collections.filter(c=>mode==='project' && c.project===project);
+      const stamp=crypto.createHash('sha256').update(JSON.stringify([ws,mode,project,files,affectedProjects,affectedCollections])).digest('hex');
+      if(preview===true)return {token:stamp,files:files.length,projects:affectedProjects.length,collections:affectedCollections.length};
+      if(token!==stamp)throw Object.assign(Error('Library contents changed. Close and reopen this confirmation.'),{status:409});
+      if(mode==='project' && typeof req.body.deleteFiles!=='boolean')throw Object.assign(Error('Choose a project deletion option'),{status:400});
+      if(mode!=='project'||req.body.deleteFiles){
+        await c.query('DELETE FROM research_files WHERE workspace_id=$1 AND id=ANY($2::int[])',[ws,files]);
+      }else{
+        await c.query(`UPDATE research_files SET citation_meta=jsonb_set(citation_meta,'{library,projects}',(citation_meta->'library'->'projects') - $2::text)
+          WHERE workspace_id=$1 AND citation_meta->'library'->'projects' ? $2`,[ws,project]);
+      }
+      if(mode==='project'){
+        await c.query('UPDATE library_collections SET project=NULL WHERE workspace_id=$1 AND project=$2',[ws,project]);
+        await c.query('DELETE FROM library_projects WHERE workspace_id=$1 AND name=$2',[ws,project]);
+      }
+      if(mode==='reset'){
+        await c.query('DELETE FROM library_collections WHERE workspace_id=$1',[ws]);
+        await c.query('DELETE FROM library_projects WHERE workspace_id=$1',[ws]);
+      }
+      await activity(c,ws,req.session.userId,mode==='reset'?'Reset research library':mode==='project'?'Deleted library project '+project:'Deleted '+files.length+' selected files',mode==='reset'?'library_reset':'library');
+      return {ok:true};
+    });
+    res.json(result);
+  }catch(e){if(e.code==='40001')return err(res,'Library changed. Reopen the confirmation and retry.',409);next(e);}
+});
+
 app.get('/api/dashboard', required, async (req, res, next) => {
   try {
     const wsId = req.workspaceId;
@@ -856,6 +928,7 @@ app.get('/api/dashboard', required, async (req, res, next) => {
     ]);
     res.json({
       velocity:(await q("SELECT phase,count(DISTINCT task_id)::int completed FROM task_status_events WHERE workspace_id=$1 AND status='Done' AND created_at>=now()-interval '7 days' GROUP BY phase",[wsId])).rows,
+      libraryReset:(await q("SELECT EXISTS(SELECT 1 FROM activities WHERE workspace_id=$1 AND record_kind='library_reset') AS done",[wsId])).rows[0].done,
       libraryProjects:projects.rows.map(p=>p.name),libraryCollections:collections.rows,
       dependencies:deps.rows,comments:comments.rows,runs:runs.rows,limits:limits.rows,
       workspace: req.workspace,
