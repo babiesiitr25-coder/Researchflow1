@@ -3,3 +3,12 @@
 @media(max-width:1200px){.sidebar{width:222px;flex-basis:222px}.content{padding:28px 26px 90px}.topbar{padding:0 28px}.dashboard-grid{grid-template-columns:1fr}.cards{gap:10px}.stat-card{padding:17px}.two-col{grid-template-columns:1fr}}
 @media(max-width:850px){.sidebar{width:70px;flex-basis:70px;padding:20px 9px}.sidebar-logo{justify-content:center;margin:0 0 25px}.sidebar-logo>span:nth-child(2),.workspace-switch,.nav-label,.sidebar-phases,.sidebar-foot,.account-copy,.logout-symbol{display:none}.nav{gap:9px}.nav-link{font-size:0;justify-content:center;padding:13px 0}.nav-symbol{font-size:21px}.sidebar-account{justify-content:center;padding:8px}.topbar{height:62px}.agent-page-layout{grid-template-columns:1fr}}
 @media(max-width:650px){.auth-screen{display:block}.auth-art{display:none}.auth-form-area{min-height:100vh;display:block;padding:40px 23px}.auth-mobile-brand{display:flex;margin-bottom:65px}.auth-form-container{margin:auto}.sidebar{display:none}.content{padding:24px 15px 95px}.topbar{padding:0 17px;height:57px}.topbar-right .sync-label{font-size:0}.page-header h1{font-size:25px}.page-header{flex-direction:column;margin-bottom:20px}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.stat-card{min-height:125px}.stat-card .stat-number{font-size:28px}.stat-icon{top:10px;right:10px}.progress-layout{gap:17px}.donut{width:125px;height:125px}.donut-center{width:93px;height:93px}.panel{padding:16px}.agent-feature{padding:18px}.file-item{flex-wrap:wrap}.file-actions{width:100%;padding-left:52px}.form-grid{grid-template-columns:1fr}.dialog-inner{padding:17px}.mobile-nav{position:fixed;z-index:90;bottom:0;left:0;right:0;height:66px;border-top:1px solid var(--line);display:flex;justify-content:space-around;background:white;box-shadow:0 -5px 20px #15223909}.mobile-nav button{border:0;background:transparent;min-width:57px;display:flex;flex-direction:column;justify-content:center;align-items:center;font-size:20px;color:#708394;gap:2px}.mobile-nav button.active{color:var(--teal)}.mobile-nav small{font-size:9px}.toast{bottom:75px;left:12px;right:12px;max-width:none}}
+
+
+@media (max-width: 650px) {
+  body:has(.library-workbench) .topbar { gap: 8px; }
+  body:has(.library-workbench) .topbar-right { min-width: 0; gap: 8px; }
+  body:has(.library-workbench) .topbar-right > span:not(.avatar):not(.sync-label) { max-width: 4rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  body:has(.library-workbench) .topbar .breadcrumb > span { display: none; }
+  body:has(.library-workbench) .topbar .breadcrumb { flex-shrink: 0; }
+}
