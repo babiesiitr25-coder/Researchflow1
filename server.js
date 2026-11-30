@@ -175,6 +175,10 @@ async function required(req, res, next) {
   }
 }
 
+async function checkLibraryProject(client,ws,project){
+  if(typeof project!=='string'||!project||!(await client.query('SELECT 1 FROM library_projects WHERE workspace_id=$1 AND name=$2',[ws,project])).rowCount)
+    throw Object.assign(new Error('Unknown project'),{status:400});
+}
 async function activity(client, workspaceId, actor, description, kind = null, recordId = null) {
   await client.query(
     'INSERT INTO activities(workspace_id,actor_id,description,record_kind,record_id) VALUES($1,$2,$3,$4,$5)',
@@ -1154,6 +1158,13 @@ app.post('/api/files', required, uploads.single('file'), async (req, res, next) 
       }catch{ /* Extraction is optional. Preserve the uploaded original. */ }
     }
     const stored = await transaction(async c => {
+      if(req.body.project){
+        await checkLibraryProject(c,wsId,req.body.project);
+        metadata.library={projects:[req.body.project]};
+      }
+      if(req.body.collection && typeof req.body.collection==='string' && req.body.collection.length<=80){
+        metadata.library={...metadata.library,collections:[req.body.collection]};
+      }
       const r = await c.query(
         `INSERT INTO research_files(workspace_id,original_name,mime_type,bytes,content,uploaded_by,project_phase,citation_meta,tags)
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
@@ -1214,6 +1225,10 @@ app.patch('/api/files/:id/metadata', required, async (req, res, next) => {
       const library = { ...(current.library || {}) };
       const change = req.body.library;
       if (change) {
+        if(change.addProject){
+          await checkLibraryProject(c,wsId,change.addProject);
+          library.projects=[...new Set([...(library.projects||[]),change.addProject])];
+        }
         if (typeof change.pinned === 'boolean') library.pinned = change.pinned;
         const names = new Set(library.collections || []);
         for (const key of ['add', 'remove']) {
