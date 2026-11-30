@@ -788,6 +788,8 @@ app.get('/api/dashboard', required, async (req, res, next) => {
       ),
       q(
         `SELECT f.id,f.original_name,f.mime_type,f.bytes,f.created_at,
+                COALESCE((SELECT max(a.created_at) FROM activities a WHERE a.workspace_id=f.workspace_id
+                  AND a.record_kind='file' AND a.record_id=f.id), f.created_at) AS modified_at,
                 f.reading_status,f.project_phase,f.tags,f.citation_meta,f.user_notes,f.ai_review_data,
                 u.name AS uploader_name
          FROM research_files f LEFT JOIN users u ON u.id=f.uploaded_by
@@ -1172,6 +1174,24 @@ app.patch('/api/files/:id/metadata', required, async (req, res, next) => {
     const cleanTags = tags !== undefined ? tags.map(t => clean(t).slice(0, 40)).filter(Boolean) : null;
 
     const updated = await transaction(async c => {
+      const original = await c.query('SELECT citation_meta FROM research_files WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [wsId, req.params.id]);
+      if (!original.rowCount) throw new Error('File not found');
+      const current = original.rows[0].citation_meta || {};
+      const library = { ...(current.library || {}) };
+      const change = req.body.library;
+      if (change) {
+        if (typeof change.pinned === 'boolean') library.pinned = change.pinned;
+        const names = new Set(library.collections || []);
+        for (const key of ['add', 'remove']) {
+          if (change[key] === undefined) continue;
+          if (typeof change[key] !== 'string' || !change[key].trim() || change[key].length > 80)
+            throw new Error('Invalid collection name');
+          if (key === 'add') names.add(change[key].trim());
+          else names.delete(change[key].trim());
+        }
+        library.collections = [...names];
+      }
+      const metadata = { ...current, ...citation_meta, library };
       const r = await c.query(
         `UPDATE research_files
          SET reading_status = COALESCE($1, reading_status),
@@ -1186,7 +1206,7 @@ app.patch('/api/files/:id/metadata', required, async (req, res, next) => {
           project_phase ?? null,
           cleanTags,
           user_notes !== undefined ? String(user_notes) : null,
-          citation_meta !== undefined ? JSON.stringify(citation_meta) : null,
+          JSON.stringify(metadata),
           req.params.id,
           wsId
         ]
@@ -1309,7 +1329,7 @@ function validateActions(actions, tasks) {
   });
 }
 
-async function researchContext(message,ws){
+async function researchContext(message,ws,selectedIds=null){
   const [tasks,notes]=await Promise.all([
     q(`SELECT t.id,t.title,t.phase,t.status,to_char(t.due_date,'YYYY-MM-DD') due_date,
        t.due_date<CURRENT_DATE AND t.status<>'Done' AS overdue,ARRAY(SELECT source_id FROM task_sources WHERE task_id=t.id) source_ids
@@ -1317,13 +1337,13 @@ async function researchContext(message,ws){
     q('SELECT id,body,task_id,source_id FROM notes WHERE workspace_id=$1 ORDER BY created_at DESC,id DESC LIMIT 20',[ws])
   ]);
   const explicit=message.match(/\btask\s+#?(\d+)\b/i);
-  const task=tasks.rows.find(t=>explicit?Number(explicit[1])===t.id:message.toLowerCase().includes(t.title.toLowerCase()));
+  const task=!selectedIds && tasks.rows.find(t=>explicit?Number(explicit[1])===t.id:message.toLowerCase().includes(t.title.toLowerCase()));
   const files=await q(`SELECT id,original_name,citation_meta->>'title' title,left(citation_meta->>'abstract',1800) abstract,
     left(ai_review_data->>'key_findings',1800) findings,left(ai_review_data->>'limitations_and_gaps',1000) limitations,left(user_notes,1200) annotations
-    FROM research_files WHERE workspace_id=$1 AND ($2::int[] IS NULL OR id=ANY($2)) ORDER BY id DESC LIMIT 40`,[ws,task?task.source_ids:null]);
+    FROM research_files WHERE workspace_id=$1 AND ($2::int[] IS NULL OR id=ANY($2)) ORDER BY id DESC LIMIT $3`,[ws,selectedIds || (task?task.source_ids:null),selectedIds?.length || 40]);
   const discussion=task?(await q('SELECT c.body,u.name FROM task_comments c JOIN users u ON u.id=c.author_id WHERE c.task_id=$1 ORDER BY c.id DESC LIMIT 20',[task.id])).rows:[];
   const runs=task?(await q('SELECT label,parameters,mesh,time_step,solver_status,convergence,output_id FROM experiment_runs WHERE task_id=$1 ORDER BY id DESC LIMIT 15',[task.id])).rows:[];
-  if(task&&/synthesi|review paragraph|conflict|finding/i.test(message)){
+  if(selectedIds || task&&/synthesi|review paragraph|conflict|finding/i.test(message)){
     for(const file of files.rows.slice(0,6)){
       if(file.findings||file.abstract||file.annotations)continue;
       if(!/\.(pdf|docx|txt|md)$/i.test(file.original_name))continue;
@@ -1333,10 +1353,11 @@ async function researchContext(message,ws){
       }catch{file.excerpt='';}
     }
   }
-  return {tasks:tasks.rows,notes:notes.rows,files:files.rows,task,discussion,runs};
+  return {tasks:tasks.rows,notes:notes.rows,files:files.rows,task,discussion,runs,selectedIds};
 }
 function researchQuickCommand(message,ctx){
   const {task,tasks,notes,files,discussion}=ctx,reply=(text,actions=[])=>({reply:text,actions,mode:'quick-command'});
+  if(ctx.selectedIds) return reply(files.map(f=>f.original_name+" [source "+f.id+"] — "+(f.findings||f.abstract||f.annotations||f.excerpt||"No extracted evidence yet.")).join("\n\n"));
   if(/overdue|missing (?:linked )?(?:literature|sources|citations)/i.test(message)){
     const phase=phases.find(p=>message.toLowerCase().includes(p.toLowerCase()));
     const rows=tasks.filter(t=>(!phase||t.phase===phase)&&((/overdue/i.test(message)&&t.overdue)||(/missing/i.test(message)&&!t.source_ids.length)));
@@ -1400,7 +1421,10 @@ app.post('/api/agent/interpret', required, aiLimit, async (req, res, next) => {
     const message = clean(req.body.message);
     const wsId = req.workspaceId;
     if (!message || message.length > 3000) return err(res, 'Enter a command of up to 3000 characters');
-    const ctx=await researchContext(message,wsId);
+    const ids=req.body.fileIds;
+    if(ids!==undefined && (!Array.isArray(ids)||ids.length<2||ids.length>200||!ids.every(Number.isInteger))) return err(res,'Invalid file selection');
+    const ctx=await researchContext(message,wsId,ids);
+    if(ids && ctx.files.length!==new Set(ids).size) return err(res,'Selected file unavailable',404);
     let result;
     if(clean(OPENAI_API_KEY)&&!/overdue|missing linked/i.test(message)){
       try { result=await openaiInterpret(message,req.workspace.name,ctx.tasks,ctx.notes,ctx.files,ctx); }
@@ -1550,7 +1574,7 @@ Return ONLY valid JSON with these exact keys:
     await q(
       `UPDATE research_files
        SET ai_review_data = $1::jsonb,
-           citation_meta  = $2::jsonb,
+           citation_meta  = COALESCE(citation_meta, '{}'::jsonb) || ($2::jsonb - 'library'),
            tags           = CASE WHEN COALESCE(array_length(tags, 1), 0) = 0 THEN $3 ELSE tags END
        WHERE id = $4 AND workspace_id = $5`,
       [JSON.stringify(parsed), JSON.stringify(parsed.citation || {}), suggestedTags, f.id, req.workspaceId]
