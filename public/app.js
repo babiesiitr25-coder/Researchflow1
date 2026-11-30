@@ -367,7 +367,7 @@ function describeAction(a) {
 // LITERATURE REVIEW & RESEARCH LIBRARY
 // =========================================================================
 
-function filteredFiles() {
+function baseLibraryFilter() {
   let arr = state.data.files || [];
   if (state.libStatusFilter !== 'All') {
     arr = arr.filter(f => (f.reading_status || 'To Read') === state.libStatusFilter);
@@ -421,7 +421,7 @@ function renderFileListOrMatrix(files) {
     return `<div class="task-table-wrap"><table class="task-table">
       <thead>
         <tr>
-          <th style="width:28px"><input type="checkbox" id="select-all-files" ${files.every(f => state.selectedFiles.includes(f.id)) ? 'checked' : ''} /></th>
+          <th style="width:28px"><input type="checkbox" data-select-group ${files.every(f => state.selectedFiles.includes(f.id)) ? 'checked' : ''} /></th>
           <th>Paper / File</th>
           <th>Phase & Status</th>
           <th>Objective & Methodology</th>
@@ -437,23 +437,14 @@ function renderFileListOrMatrix(files) {
             const rev = f.ai_review_data;
             const cit = f.citation_meta || {};
             const checked = state.selectedFiles.includes(f.id);
-            return `<tr>
+            return `<tr data-lib-row="${f.id}" draggable="${libWritable()}">
               <td><input type="checkbox" data-select-file="${f.id}" ${checked ? 'checked' : ''} /></td>
               <td style="min-width:170px">
-                <strong>${esc(f.original_name)}</strong>
-                ${cit.authors || cit.year ? `<div class="small-text muted">${esc(cit.authors || '')} ${cit.year ? `(${esc(cit.year)})` : ''}</div>` : ''}
-                <div style="margin-top:5px;display:flex;flex-wrap:wrap;gap:4px">
-                  ${(f.tags || []).map(t => `<span class="meta-tag" style="font-size:10px;padding:1px 6px">#${esc(t)}</span>`).join('')}
-                </div>
-              </td>
-              <td style="min-width:130px">
-                <select class="field" style="padding:4px 6px;font-size:11px;margin-bottom:5px" data-file-status="${f.id}">
-                  ${readingStatuses.map(s => `<option ${f.reading_status === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
-                </select>
-                <select class="field" style="padding:4px 6px;font-size:11px" data-file-phase="${f.id}">
-                  ${phases.map(p => `<option ${(f.project_phase || 'Other') === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
-                </select>
-              </td>
+                <button class="lib-star" data-lib-action="pin" data-value="${f.id}" aria-label="Toggle pin" ${libWritable()?'':'disabled'}>${libFlags.Pinned(f)?'★':'☆'}</button>
+                <button class="lib-title" data-lib-action="preview" data-value="${f.id}">${esc(f.original_name)}</button>
+                <small>${esc(cit.authors||'')} ${esc(cit.year||'')}</small>
+                <div>${(f.tags||[]).slice(0,3).map(t=>libButton('tag',t,'#'+t)).join(' ')} ${f.tags?.length>3?libButton('preview',f.id,'+'+(f.tags.length-3)):''}</div>
+              </td><td>${libSelector(f)} ${libSelector(f,true)}</td>
               <td style="min-width:210px;max-width:260px;white-space:normal;font-size:12px">
                 ${
                   rev
@@ -477,9 +468,8 @@ function renderFileListOrMatrix(files) {
               <td>
                 <div class="inline-actions" style="flex-wrap:wrap">
                   <button class="tiny-btn" data-new-dimension="${f.id}">Add dimension</button>
-                  <button class="tiny-btn" data-open-review="${f.id}">${rev ? '✧ Review' : '✧ Analyze'}</button>
-                  <button class="tiny-btn" data-copy-bibtex="${f.id}" title="Copy BibTeX">📋 BibTeX</button>
-                  ${labFileButton(f)} <button class="tiny-btn" data-download="${f.id}" title="Download">↓</button>
+                  <button class="button solid small" data-open-review="${f.id}">✧ Analyze</button>
+                  ${libMenu(f)}
                 </div>
               </td>
             </tr>`;
@@ -489,55 +479,7 @@ function renderFileListOrMatrix(files) {
     </table></div>`;
   }
 
-  return `<div class="file-list">${files
-    .map(f => {
-      const hasReview = Boolean(f.ai_review_data);
-      const hasNotes = Boolean((f.user_notes || '').trim());
-      const checked = state.selectedFiles.includes(f.id);
-      const cit = f.citation_meta || {};
-      const tags = Array.isArray(f.tags) ? f.tags : [];
-      return `<div class="file-item" style="align-items:flex-start;gap:12px;flex-wrap:wrap">
-        <div style="display:flex;align-items:center;gap:10px;padding-top:4px">
-          <input type="checkbox" data-select-file="${f.id}" ${checked ? 'checked' : ''} title="Select for side-by-side comparison" />
-          <span class="file-type">${esc(f.original_name.split('.').pop().slice(0, 5).toUpperCase())}</span>
-        </div>
-        <div class="file-info" style="min-width:220px;flex:1">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <strong title="${esc(f.original_name)}">${esc(f.original_name)}</strong>
-            ${hasReview ? `<span class="pill done" style="font-size:10px;padding:1px 7px">✓ Extracted</span>` : ''}
-            ${hasNotes ? `<span class="pill progress" style="font-size:10px;padding:1px 7px">📝 Notes</span>` : ''}
-          </div>
-          <small style="display:block;margin-top:2px">
-            ${esc(f.uploader_name)} · ${shortDate(f.created_at)} · ${formatBytes(f.bytes)}
-            ${cit.authors || cit.year ? ` · <em>${esc(cit.authors || '')}${cit.year ? ' (' + esc(cit.year) + ')' : ''}</em>` : ''}
-          </small>
-          ${
-            tags.length
-              ? `<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:5px">
-                  ${tags.map(t => `<span class="meta-tag" style="font-size:10px;padding:1px 7px">#${esc(t)}</span>`).join('')}
-                </div>`
-              : ''
-          }
-        </div>
-        <div class="file-actions" style="flex-wrap:wrap;gap:6px;align-items:center">
-          <select class="field" style="width:auto;padding:4px 8px;font-size:11px" data-file-status="${f.id}" title="Reading status">
-            ${readingStatuses.map(s => `<option ${(f.reading_status || 'To Read') === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
-          </select>
-          <select class="field" style="width:auto;padding:4px 8px;font-size:11px" data-file-phase="${f.id}" title="Project phase">
-            ${phases.map(p => `<option ${(f.project_phase || 'Other') === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
-          </select>
-          ${
-            isTextExtractable(f.original_name)
-              ? `<button class="button secondary small" data-open-review="${f.id}">${hasReview ? '✧ View Review' : '✧ Analyze'}</button>`
-              : `<button class="button secondary small" data-open-review="${f.id}">📝 Notes</button>`
-          }
-          <button class="button secondary small" data-copy-bibtex="${f.id}" title="Copy BibTeX citation">📋 BibTeX</button>
-          ${labFileButton(f)} <button class="button secondary small" data-download="${f.id}">↓ Download</button>
-          <button class="button ghost small" data-delete-file="${f.id}">Delete</button>
-        </div>
-      </div>`;
-    })
-    .join('')}</div>`;
+  return files.map(libRow).join('');
 }
 
 function renderActiveReviewDrawer() {
@@ -562,7 +504,7 @@ function renderActiveReviewDrawer() {
               </button>`
             : ''
         }
-        <button class="button secondary small" data-copy-bibtex="${f.id}">📋 Copy BibTeX</button>
+        ${canCite(f)?`<button class="button secondary small" data-copy-bibtex="${f.id}">Copy BibTeX</button>`:''}
         <button class="button secondary small" data-send-to-notebook="${f.id}">＋ Send to Research Notebook</button>
         <button class="button secondary small" data-task-from-file="${f.id}">＋ Follow-up Task</button>
         <button class="text-link" id="dismiss-summary">Close ✕</button>
@@ -675,71 +617,271 @@ function uploadFeedback() {
   return '<p>' + (current ? 'Uploading ' + esc(current) + '… · ' : '') + done + ' of ' + total + ' uploaded</p>' +
     failures.map(message => '<div class="small-text">' + esc(message) + '</div>').join('');
 }
-function filesPage() {
-  const allFiles = state.data.files;
-  const shownFiles = filteredFiles();
-  const analyzedCount = allFiles.filter(f => f.ai_review_data).length;
-  const citedCount = allFiles.filter(f => f.reading_status === 'Cited' || f.reading_status === 'Key Reference').length;
-
-  return `${pageHeading(
-    'KNOWLEDGE BASE & LITERATURE REVIEW',
-    'Research library',
-    'Collect primary texts, articles and research materials. Compare evidence and connect it to your notes and tasks.',
-    `<span class="meta-tag">${allFiles.length} files · ${analyzedCount} extracted · ${citedCount} key/cited</span>`
-  )}
-  <div class="rf-tools"><label>DOI or arXiv ID <input class="field" id="source-identifier" placeholder="10.… or arXiv:…"></label><button class="button secondary" id="import-reference">Import reference</button></div>
-  <div id="drop-zone" class="file-drop" style="display:block">
-    <span class="upload-icon">⇧</span>
-    <h3>Drop research files here, or browse</h3>
-    <p>PDF, DOCX, XLSX, CSV, INP, DAT, LOG, STA, MSG, TXT, ZIP and more · 15 MiB per file</p>
-    <button type="button" class="button secondary small" id="browse-files">Browse files</button>
-    <input id="file-input" type="file" hidden multiple accept=".pdf,.docx,.xlsx,.csv,.txt,.md,.json,.inp,.dat,.log,.sta,.msg,.odb,.py,.png,.jpg,.jpeg,.zip" />
-  </div>
-  <div id="upload-feedback" role="status" aria-live="polite">${uploadFeedback()}</div>
-
-  ${renderActiveReviewDrawer()}
-  ${renderComparisonPanel()}
-
-  <div class="card panel section-spacer">
-    <div class="filter-bar" style="margin-bottom:14px">
-      <div class="search-box">
-        <input class="field" id="lib-search" placeholder="Search title, author, tag, concept, or note..." value="${esc(state.libSearch)}" />
-      </div>
-      <select class="field" id="lib-status-filter">
-        <option value="All">All statuses</option>
-        ${readingStatuses.map(s => `<option value="${esc(s)}" ${state.libStatusFilter === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}
-      </select>
-      <select class="field" id="lib-phase-filter">
-        <option value="All">All phases</option>
-        ${phases.map(p => `<option value="${esc(p)}" ${state.libPhaseFilter === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}
-      </select>
-    </div>
-
-    <div class="panel-heading" style="flex-wrap:wrap;gap:10px">
-      <span>Files shared by your team <span class="muted small-text" id="lib-count">(${shownFiles.length} of ${allFiles.length})</span></span>
-      <div class="inline-actions" style="flex-wrap:wrap">
-        ${
-          state.selectedFiles.length >= 2
-            ? `<button class="button solid small" id="compare-selected-btn">⇄ Compare Selected (${state.selectedFiles.length})</button>`
-            : ''
-        }
-        ${
-          state.selectedFiles.length > 0
-            ? `<button class="button ghost small" id="clear-selected-btn">Clear (${state.selectedFiles.length})</button>`
-            : ''
-        }
-        <button class="tiny-btn ${state.libView === 'list' ? 'active' : ''}" data-lib-view="list">☰ List View</button>
-        <button class="tiny-btn ${state.libView === 'matrix' ? 'active' : ''}" data-lib-view="matrix">⊞ Literature Matrix</button>
-      </div>
-    </div>
-
-    <div id="lib-files-target">
-      ${renderFileListOrMatrix(shownFiles)}
-    </div>
-  </div>
-
-  <div class="hint section-spacer">Privacy: files are isolated to your workspace in PostgreSQL. Only invited members of this workspace can access them.</div>`;
+const libDefaults = ['Literature Review','Chai Parametric Runs','Pulse Loading Models'];
+let libraryScope, library;
+function libraryState() {
+  const key = personalKey('library');
+  if (key !== libraryScope) {
+    libraryScope = key;
+    library = {collection:'', tag:'', flags:new Set(), group:'None (Flat List)', sort:'Newest First', collapsed:new Set(), strip:true};
+  }
+  return library;
 }
+const libWritable = () => state.workspace.role !== 'viewer';
+const fileOrganization = f => f.citation_meta?.library || {};
+const fileCollections = f => fileOrganization(f).collections || [];
+const libNames = () => [...new Set([...libDefaults,...readPersonal('empty-collections',[]),...state.data.files.flatMap(fileCollections)])];
+const fileExt = f => f.original_name.split('.').pop().toLowerCase();
+const canCite = f => !/^(inp|dat|csv|xlsx?|odb|log|sta|msg|json|zip|py)$/.test(fileExt(f));
+const libFlags = {
+  'Extracted':f=>Boolean(f.ai_review_data), 'Key/Cited':f=>['Cited','Key Reference'].includes(f.reading_status),
+  'Has Notes':f=>Boolean(f.user_notes?.trim()), 'Pinned':f=>Boolean(fileOrganization(f).pinned),
+  'Unreviewed':f=>(f.reading_status||'To Read')==='To Read'
+};
+const libSorts=['Newest First','Recently Modified','Alphabetical (A–Z)','File Size','Reading Status'];
+const libGroups=['None (Flat List)','Project Phase','File Type','Tag / Topic','Upload Date'];
+const libOptions=(items,chosen)=>items.map(s=>`<option ${s===chosen?'selected':''}>${esc(s)}</option>`).join('');
+const libButton=(action,value,label,active=false)=>`<button type="button" class="lib-chip${active?' chosen':''}" data-lib-action="${action}" data-value="${esc(value)}" aria-pressed="${active}">${esc(label)}</button>`;
+function filteredFiles(){
+  const l=libraryState();
+  const files=baseLibraryFilter().filter(f=>(!l.collection||fileCollections(f).includes(l.collection))&&(!l.tag||f.tags?.includes(l.tag))&&[...l.flags].every(k=>libFlags[k](f)));
+  const modified=f=>Math.max(Date.parse(f.modified_at||f.created_at)||0,Date.parse(f.ai_review_data?.analyzed_at)||0);
+  return files.sort((a,b)=>Number(libFlags.Pinned(b))-Number(libFlags.Pinned(a))||
+    (l.sort===libSorts[1]?modified(b)-modified(a):l.sort===libSorts[2]?a.original_name.localeCompare(b.original_name):l.sort===libSorts[3]?b.bytes-a.bytes:l.sort===libSorts[4]?readingStatuses.indexOf(a.reading_status||'To Read')-readingStatuses.indexOf(b.reading_status||'To Read'):Date.parse(b.created_at)-Date.parse(a.created_at))||b.id-a.id);
+}
+function groupLabels(f){
+  switch(libraryState().group){
+    case 'Project Phase':return [f.project_phase||'Other'];
+    case 'File Type':return [fileExt(f)==='inp'?'Simulation inputs':/^(pdf|docx?|txt|md)$/.test(fileExt(f))?'Papers & documents':'Outputs / data'];
+    case 'Tag / Topic':return f.tags?.length?[...new Set(f.tags)]:['Untagged'];
+    case 'Upload Date':{
+      const now=new Date(),week=new Date(now.getFullYear(),now.getMonth(),now.getDate()-(now.getDay()+6)%7);
+      const d=new Date(f.created_at);return [d>=week?'This Week':d>=new Date(now.getFullYear(),now.getMonth(),1)?'Earlier This Month':'Older'];
+    }
+    default:return [''];
+  }
+}
+function libSelector(f,phase=false){
+  const value=phase?(f.project_phase||'Other'):(f.reading_status||'To Read');
+  const tone={'Skimming':'amber','Cited':'green','Key Reference':'green','Numerical':'blue','Literature review':'violet','Deep Read':'violet'}[value]||'neutral';
+  return `<select class="lib-pill ${tone}" aria-label="${phase?'Project phase':'Reading status'}" data-file-${phase?'phase':'status'}="${f.id}" ${libWritable()?'':'disabled'}>${libOptions(phase?phases:readingStatuses,value)}</select>`;
+}
+function libMenu(f){
+  const id=f.id;
+  return `<details class="lib-menu"><summary aria-label="More actions for ${esc(f.original_name)}">⋮</summary><div>
+    ${canCite(f)?`<button data-copy-bibtex="${id}">Copy BibTeX</button>`:''}<button data-download="${id}">Download</button>${labFileButton(f)}
+    ${libWritable()?`<button data-lib-action="assign" data-value="${id}">Add to Collection</button><button class="danger" data-delete-file="${id}">Delete</button>`:''}</div></details>`;
+}
+function libRow(f){
+  const id=f.id,ext=fileExt(f),pin=libFlags.Pinned(f),tags=f.tags||[];
+  return `<article class="lib-row" data-lib-row="${id}" draggable="${libWritable()}">
+    <input type="checkbox" data-select-file="${id}" aria-label="Select ${esc(f.original_name)}" ${state.selectedFiles.includes(id)?'checked':''}>
+    <button class="lib-star" data-lib-action="pin" data-value="${id}" aria-label="${pin?'Unpin':'Pin'} ${esc(f.original_name)}" aria-pressed="${pin}" ${libWritable()?'':'disabled'}>${pin?'★':'☆'}</button>
+    <span class="lib-ext ${/^(pdf|inp|docx|csv|xlsx)$/.test(ext)?ext:''}">${esc(ext.toUpperCase().slice(0,6))}</span>
+    <div class="lib-info"><button class="lib-title" data-lib-action="preview" data-value="${id}">${esc(f.original_name)}</button>
+    <small>${esc(f.uploader_name)} · ${shortDate(f.created_at)} · ${formatBytes(f.bytes)}</small>
+    ${tags.slice(0,3).map(t=>libButton('tag',t,'#'+t)).join(' ')} ${tags.length>3?libButton('preview',id,'+'+(tags.length-3)):''}</div>
+    <div class="lib-tools">${libSelector(f)} ${libSelector(f,true)}
+    <button class="button solid small" data-open-review="${id}">✧ Analyze</button>
+${libMenu(f)}</div></article>`;
+}
+function libRows(files){
+  if(state.libView==='matrix')return renderFileListOrMatrix(files);
+  return files.map(libRow).join('');
+}
+function groupedLibrary(files){
+  if(!files.length)return empty('⌕',state.data.files.length?'No matching files':'Your library is empty',state.data.files.length?'Clear a filter or try a different search.':'Upload files or import a reference to begin.');
+  if(library.group===libGroups[0])return libRows(files);
+  const groups=new Map();
+  for(const f of files)for(const key of groupLabels(f)){if(!groups.has(key))groups.set(key,[]);groups.get(key).push(f);}
+  return [...groups].map(([key,items])=>`<section class="lib-group"><button aria-expanded="${!library.collapsed.has(key)}" data-lib-action="group" data-value="${esc(key)}">${library.collapsed.has(key)?'▸':'▾'} ${esc(key)} <span>${items.length}</span></button>${library.collapsed.has(key)?'':libRows(items)}</section>`).join('');
+}
+function libActive(){
+  const l=library;
+  const filters=[['collection',l.collection],['tag',l.tag],['search',state.libSearch],['phase',state.libPhaseFilter==='All'?'':state.libPhaseFilter],['status',state.libStatusFilter==='All'?'':state.libStatusFilter],...[...l.flags].map(k=>['flag',k])].filter(([,v])=>v);
+  return filters.length?'<span>All files /</span> '+filters.map(([k,v])=>libButton('remove-'+k,v,v+' ×',true)).join(' ')+libButton('clear','','Clear all'):'';
+}
+function libBulk(){
+  const count=state.selectedFiles.length;
+  if(!count)return '';
+  return `<aside class="lib-bulk" aria-label="Selected file actions"><strong>${count} selected</strong>
+  ${libWritable()?libButton('assign','','Add to Collection')+libButton('phase','','Change Phase')+libButton('status','','Change Status'):''}
+  ${count>=2?'<button class="lib-chip" id="compare-selected-btn">Compare side by side</button>':''}${libButton('bib','','Export BibTeX')}<button class="lib-chip" data-lib-action="compare" ${count<2?'disabled':''}>Compare in AI Agent</button>
+  ${libWritable()?'<button class="lib-chip danger" data-lib-action="delete">Delete Selected</button>':''}<button class="lib-chip" id="clear-selected-btn">Clear selection</button></aside>`;
+}
+function filesPage(){
+  const l=libraryState(),all=state.data.files,shown=filteredFiles(),freq=new Map();
+  for(const f of all)for(const t of new Set(f.tags||[]))freq.set(t,(freq.get(t)||0)+1);
+  const top=[...freq].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).slice(0,7);
+  const flag=k=>libButton('flag',k,k,l.flags.has(k));
+  return pageHeading('WORKSPACE','Research library','',libButton('clear','',all.length+' files')+
+    ['Extracted','Key/Cited'].map(k=>libButton('flag',k,all.filter(libFlags[k]).length+' '+k,l.flags.has(k))).join(''))+
+  `<section class="lib-shell card"><div class="lib-ingest">
+  <button id="browse-files" title="Upload research files up to 15 MiB each" class="button solid">+ Upload Files</button><input type="file" multiple hidden id="file-input" accept=".pdf,.docx,.xlsx,.csv,.txt,.md,.json,.inp,.dat,.log,.sta,.msg,.odb,.py,.png,.jpg,.jpeg,.zip">
+  <input id="source-identifier" class="field" aria-label="Import DOI / arXiv ID" placeholder="Import DOI / arXiv ID"><button class="button secondary" id="import-reference">Import</button></div>
+  <div id="upload-feedback" role="status">${uploadFeedback()}</div>
+  <div class="lib-strip"><button class="lib-title" data-lib-action="strip" aria-expanded="${l.strip}">${l.strip?'▾':'▸'} Collections</button>
+  ${l.strip?libButton('collection','','All Files',!l.collection&&!l.flags.has('Pinned'))+libButton('flag','Pinned','★ Starred / Pinned',l.flags.has('Pinned'))+libNames().map(n=>libButton('collection',n,n,l.collection===n)).join('')+(libWritable()?libButton('new','','+ New Collection'):''):''}</div>
+  <div class="lib-searchline"><div class="lib-find"><input id="lib-search" class="field" type="search" autocomplete="off" aria-label="Search library" placeholder="Search files, tags, notes or authors   /" value="${esc(state.libSearch)}"><div id="lib-suggest"></div></div>
+  <select id="lib-status-filter" class="field" aria-label="Filter by reading status"><option value="All">All statuses</option>${libOptions(readingStatuses,state.libStatusFilter)}</select>
+  <select id="lib-phase-filter" class="field" aria-label="Filter by project phase"><option value="All">All phases</option>${libOptions(phases,state.libPhaseFilter)}</select></div>
+  <div class="lib-chips">${top.map(([t])=>libButton('tag',t,'#'+t,l.tag===t)).join('')}${['Has Notes','Pinned','Unreviewed'].map(flag).join('')}</div>
+  <div id="lib-active" class="lib-chips">${libActive()}</div>
+  <div class="lib-view"><strong id="lib-count">${shown.length} of ${all.length} files</strong>
+  <label>Sort <select class="lib-pill" id="lib-sort">${libOptions(libSorts,l.sort)}</select></label><label>Group by <select class="lib-pill" id="lib-group">${libOptions(libGroups,l.group)}</select></label>
+  <button class="lib-chip ${state.libView==='list'?'chosen':''}" data-lib-view="list">List View</button><button class="lib-chip ${state.libView==='matrix'?'chosen':''}" data-lib-view="matrix">Literature Matrix</button></div>
+  <div id="lib-files-target">${groupedLibrary(shown)}</div></section>${libBulk()}${renderActiveReviewDrawer()}${renderComparisonPanel()}`;
+}
+function libSuggestions(){
+  const q=state.libSearch.trim().toLowerCase(),box=$('lib-suggest');
+  if(!q){box.replaceChildren();return;}
+  const fields={'File Name':f=>[f.original_name],'Tag':f=>f.tags||[],'Note content':f=>[f.user_notes],'Author':f=>[f.citation_meta?.authors]};
+  box.innerHTML=Object.entries(fields).map(([label,get])=>{
+    const matches=new Map();
+    for(const f of state.data.files)for(const item of get(f)){
+      const value=String(item||''),index=value.toLowerCase().indexOf(q);
+      if(index>=0&&!matches.has(value)&&matches.size<4)matches.set(value,{id:f.id,text:value.slice(Math.max(0,index-24),index+90)});
+    }
+    return matches.size?`<section><strong>${label}</strong>${[...matches].map(([v,m])=>libButton(label==='Tag'?'suggest-tag':label==='Author'?'author':'preview',label==='Tag'||label==='Author'?v:m.id,m.text)).join('')}</section>`:'';
+  }).join('');
+}
+function libDialog(title,body,drawer=false){
+  $('library-dialog')?.remove();
+  const dlg=document.createElement('dialog');dlg.id='library-dialog';dlg.className=drawer?'lib-drawer':'lib-modal';
+  dlg.setAttribute('aria-labelledby','lib-dialog-title');
+  dlg.innerHTML=`<header><h2 id="lib-dialog-title">${esc(title)}</h2><button aria-label="Close" class="lib-chip" data-lib-action="close">×</button></header>${body}`;
+  document.body.append(dlg);dlg.addEventListener('close',()=>dlg.remove(),{once:true});dlg.showModal();return dlg;
+}
+function libPreview(f){
+  const meta=f.citation_meta||{},w=libWritable();
+  const entries=Object.entries(meta).filter(([k,v])=>k!=='library'&&v!==null&&v!=='');
+  const dlg=libDialog(f.original_name,`<dl><dt>File type</dt><dd>${esc(f.mime_type)} · ${formatBytes(f.bytes)}</dd><dt>Uploaded</dt><dd>${esc(f.uploader_name)} · ${timeDate(f.created_at)}</dd>
+  ${entries.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(typeof v==='object'?JSON.stringify(v):v)}</dd>`).join('')}</dl>
+  <form id="lib-preview-form"><fieldset ${w?'':'disabled'}>
+  <label>Notes<textarea class="field" name="notes" rows="5" maxlength="20000">${esc(f.user_notes)}</textarea></label>
+  <label>Tags (comma-separated)<input class="field" name="tags" value="${esc((f.tags||[]).join(', '))}"></label>
+  <label>Reading status<select class="field" name="status">${libOptions(readingStatuses,f.reading_status||'To Read')}</select></label>
+  <label>Project phase<select class="field" name="phase">${libOptions(phases,f.project_phase||'Other')}</select></label>
+  <fieldset><legend>Collections</legend>${libNames().map(n=>`<label><input type="checkbox" name="collection" value="${esc(n)}" ${fileCollections(f).includes(n)?'checked':''}> ${esc(n)}</label>`).join('')}</fieldset>
+  ${w?'<button class="button solid">Save changes</button>':''}</fieldset></form>
+  <footer><button class="button solid" data-open-review="${f.id}">✧ Analyze</button> <button class="button secondary" data-download="${f.id}">Download</button></footer>`,true);
+  dlg.querySelector('[data-open-review]').addEventListener('click',()=>dlg.close());
+  dlg.querySelector('form').onsubmit=async e=>{
+    e.preventDefault();const form=e.target,values=new FormData(form),tags=[...new Set(values.get('tags').split(',').map(x=>x.trim()).filter(Boolean))];
+    if(tags.length>25||tags.some(t=>t.length>40))return toast('Use up to 25 tags of 40 characters each.',true);
+    const selected=values.getAll('collection'),before=fileCollections(f);
+    const patch={};
+    for(const [k,v,old] of [['user_notes',values.get('notes'),f.user_notes||''],['reading_status',values.get('status'),f.reading_status||'To Read'],['project_phase',values.get('phase'),f.project_phase||'Other']])if(v!==old)patch[k]=v;
+    if(JSON.stringify(tags)!==JSON.stringify(f.tags||[]))patch.tags=tags;
+    form.querySelector('button').disabled=true;
+    try{
+      if(Object.keys(patch).length)await libPatch(f.id,patch);
+      for(const n of selected.filter(n=>!before.includes(n)))await libPatch(f.id,{library:{add:n}});
+      for(const n of before.filter(n=>!selected.includes(n)))await libPatch(f.id,{library:{remove:n}});
+      dlg.close();await reload({quiet:true});toast('File details saved');
+    }catch(err){toast(err.message,true);form.querySelector('button').disabled=false;}
+  };
+}
+const libPatch=(id,body)=>api('/files/'+id+'/metadata',{method:'PATCH',body});
+function libChoice(title,options,callback){
+  const dlg=libDialog(title,`<form><label>${esc(title)}${options?`<select class="field" required>${libOptions(options,'')}</select>`:'<input class="field" required maxlength="80" autocomplete="off">'}</label><button class="button solid">Apply</button></form>`);
+  dlg.querySelector('form').onsubmit=async e=>{
+    e.preventDefault();const value=dlg.querySelector('select,input').value.trim();if(!value)return;
+    e.submitter.disabled=true;try{await callback(value);dlg.close();}catch(err){toast(err.message,true);e.submitter.disabled=false;}
+  };
+}
+async function libBatch(ids,operation){
+  const scope=libraryScope,failed=[];
+  for(const id of ids){if(scope!==personalKey('library'))break;try{await operation(id);}catch(err){failed.push([id,err.message]);}}
+  if(scope!==personalKey('library'))return;
+  if(failed.length)state.selectedFiles=failed.map(([id])=>id);
+  await reload({quiet:true});
+  toast(failed.length?`${failed.length} file(s) failed: ${failed[0][1]}`:'Library updated',Boolean(failed.length));
+}
+document.addEventListener('click',async e=>{
+  const b=e.target.closest('[data-lib-action]'),row=e.target.closest('[data-lib-row]');
+  if(!b){if(!e.target.closest('.lib-find'))$('lib-suggest')?.replaceChildren();if(row&&!e.target.closest('a,button,input,select,summary,details'))libPreview(state.data.files.find(f=>f.id===Number(row.dataset.libRow)));return;}
+  const l=libraryState(),v=b.dataset.value||'',a=b.dataset.libAction,id=Number(v),ids=id?[id]:[...state.selectedFiles];
+  const f=state.data.files.find(f=>f.id===id);
+  try{
+    if(a==='close'){b.closest('dialog').close();return;}
+    if(a==='preview'){if(f)libPreview(f);return;}
+    if(a==='pin'){b.disabled=true;await libPatch(id,{library:{pinned:!libFlags.Pinned(f)}});await reload({quiet:true});return;}
+    if(a==='assign'||a==='phase'||a==='status'){
+      libChoice({assign:'Add to Collection',phase:'Change Phase',status:'Change Status'}[a],a==='assign'?libNames():a==='phase'?phases:readingStatuses,value=>libBatch(ids,id=>libPatch(id,a==='assign'?{library:{add:value}}:{[a==='phase'?'project_phase':'reading_status']:value})));return;
+    }
+    if(a==='new'){libChoice('New collection',null,name=>{writePersonal('empty-collections',[...new Set([...readPersonal('empty-collections',[]),name])]);l.collection=name;render();});return;}
+    if(a==='delete'){if(confirm('Permanently delete '+ids.length+' selected file(s)?'))await libBatch(ids,id=>api('/files/'+id,{method:'DELETE'}));return;}
+    if(a==='bib'){
+      const files=state.data.files.filter(f=>ids.includes(f.id)&&canCite(f));
+      if(files.length)downloadText('researchflow-references.bib',files.map(buildBibtexFallback).join('\n\n'),'application/x-bibtex');else toast('Select a reference file to export.',true);return;
+    }
+    if(a==='compare'){await handleAgent('Compare these '+ids.length+' selected research files. Cite each source and identify similarities, differences, and gaps in the available evidence.',ids);return;}
+    if(a==='clear'){l.flags.clear();l.tag=l.collection=state.libSearch='';state.libStatusFilter=state.libPhaseFilter='All';}
+    if(a==='remove-phase')state.libPhaseFilter='All';
+    if(a==='remove-status')state.libStatusFilter='All';
+    if(a==='remove-search')state.libSearch='';
+    if(a==='remove-tag')l.tag='';
+    if(a==='remove-collection')l.collection='';
+    if(a==='remove-flag')l.flags.delete(v);
+    if(a==='collection'){l.collection=v;l.flags.delete('Pinned');}
+    if(a==='flag'){if(l.flags.has(v))l.flags.delete(v);else l.flags.add(v);}
+    if(a==='tag')l.tag=l.tag===v?'':v;
+    if(a==='suggest-tag'){l.tag=v;state.libSearch='';}
+    if(a==='author')state.libSearch=v;
+    if(a==='group'){if(l.collapsed.has(v))l.collapsed.delete(v);else l.collapsed.add(v);}
+    if(a==='strip')l.strip=!l.strip;
+    render();
+  }catch(err){b.disabled=false;toast(err.message,true);}
+});
+document.addEventListener('change',e=>{
+  if(e.target.id==='lib-group'){library.group=e.target.value;library.collapsed.clear();render();}
+  if(e.target.id==='lib-sort'){library.sort=e.target.value;render();}
+});
+document.addEventListener('keydown',e=>{
+  if(state.page!=='files'||document.querySelector('dialog[open]')||!$('lib-search'))return;
+  if(((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k')||(e.key==='/'&&!e.target.closest('input,textarea,select,[contenteditable]'))){
+    e.preventDefault();e.stopImmediatePropagation();$('lib-search').focus();$('lib-search').select();
+  }
+  if(e.key==='Escape')$('lib-suggest')?.replaceChildren();
+  if(e.key==='ArrowDown'&&e.target.id==='lib-search'&&$('lib-suggest').querySelector('button')){e.preventDefault();$('lib-suggest').querySelector('button').focus();}
+},true);
+document.addEventListener('dragstart',e=>{const row=e.target.closest('[data-lib-row]');if(row&&libWritable())e.dataTransfer.setData('application/x-researchflow-file',row.dataset.libRow);});
+let libDragDepth=0;
+function libEndDrag(){libDragDepth=0;document.body.classList.remove('lib-dropping');}
+document.addEventListener('dragenter',e=>{if(state.page==='files'&&libWritable()&&e.dataTransfer.types.includes('Files')){libDragDepth++;document.body.classList.add('lib-dropping');}});
+document.addEventListener('dragleave',()=>{if(libDragDepth&&!--libDragDepth)libEndDrag();});
+document.addEventListener('dragend',libEndDrag);
+document.addEventListener('dragover',e=>{if(state.page==='files'&&(e.dataTransfer.types.includes('Files')||e.target.closest('[data-lib-action="collection"]')))e.preventDefault();});
+document.addEventListener('drop',async e=>{
+  if(state.page!=='files')return;libEndDrag();
+  if(e.dataTransfer.files.length){e.preventDefault();if(libWritable())uploadFiles(Array.from(e.dataTransfer.files));return;}
+  const target=e.target.closest('[data-lib-action="collection"]'),id=Number(e.dataTransfer.getData('application/x-researchflow-file'));
+  if(libWritable()&&target?.dataset.value&&state.data.files.some(f=>f.id===id)){e.preventDefault();await libBatch([id],id=>libPatch(id,{library:{add:target.dataset.value}}));}
+});
+
+const libraryStyle=document.createElement("style");
+libraryStyle.textContent=`.lib-shell{position:relative;padding:clamp(12px,2vw,26px);margin-bottom:78px;color:#163c40}
+.lib-ingest,.lib-strip,.lib-view,.lib-chips,.lib-searchline,.lib-tools,.lib-bulk,.lib-drawer footer{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.lib-ingest{padding-bottom:14px;border-bottom:1px solid #dce7e5}.lib-ingest .field{width:min(320px,100%)}.lib-strip{padding:16px 0}.lib-strip .lib-title{margin-right:8px}
+.lib-chip,.lib-pill,.lib-star,.lib-menu summary,.lib-menu button,.lib-title,.lib-group>button{font:inherit;cursor:pointer;color:inherit}
+.lib-chip,.lib-pill{font-size:.82rem;border:1px solid #cfdfdc;background:white;border-radius:100px;padding:5px 10px}.lib-chip:hover,.lib-chip.chosen,.lib-menu button:hover{background:#e1f2ed;color:#075647;border-color:#91bdb2}.lib-chip.chosen{font-weight:650}
+.lib-searchline{margin:5px 0 10px}.lib-searchline>select{width:auto}.lib-find{position:relative;flex:1;min-width:min(240px,100%)}
+#lib-suggest:not(:empty){position:absolute;top:100%;left:0;right:0;z-index:8;padding:10px;background:white;border:1px solid #b8d0ca;border-radius:10px;box-shadow:0 10px 22px #133e3820;max-height:42vh;overflow:auto}
+#lib-suggest section strong{display:block;font-size:.78rem;color:#45675f;margin:7px}#lib-suggest button{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:0;text-align:left}
+.lib-chips:not(:empty){margin-bottom:10px}.lib-view{border-block:1px solid #dce7e5;margin-top:12px;padding:12px 0}.lib-view strong{margin-right:auto}.lib-view label{display:flex;align-items:center;gap:4px;font-size:.8rem}
+.lib-row{display:flex;align-items:center;gap:9px;padding:13px 1px;border-bottom:1px solid #e2ebe8;cursor:pointer}.lib-row:hover{background:#f6faf9}.lib-info{min-width:0;flex:1}.lib-info small{display:block;color:#546d6a;font-size:.78rem}.lib-title{border:0;background:none;text-align:left;font-weight:650;padding:0;overflow-wrap:anywhere}.lib-info .lib-chip{font-size:.72rem;padding:2px 7px;margin-top:4px}
+.lib-star{background:none;border:0;font-size:1.3rem;padding:1px;color:#546c66}.lib-star[aria-pressed=true]{color:#986309}
+.lib-ext{font-size:.71rem;font-weight:750;letter-spacing:.025em;border-radius:6px;padding:6px;background:#edf1f1;color:#425c59}.lib-ext.pdf{background:#ffe8e6;color:#9c3e38}.lib-ext.inp,.lib-pill.blue{background:#dceff2;color:#165c68}.lib-ext.docx,.lib-pill.violet{background:#ede8ff;color:#564486}.lib-ext.csv,.lib-ext.xlsx,.lib-pill.green{background:#dff2df;color:#286138}.lib-pill.amber{background:#fff0d2;color:#795115}.lib-tools .lib-pill{max-width:145px}
+.lib-menu{position:relative}.lib-menu summary{list-style:none;padding:4px 10px;font-size:20px}.lib-menu>div{position:absolute;right:0;z-index:6;min-width:155px;background:white;border:1px solid #ccddd9;border-radius:8px;padding:4px;box-shadow:0 6px 22px #163c4020}.lib-menu button{display:block;text-align:left;width:100%;background:none;border:0;padding:8px}.danger,.lib-menu .danger{color:#a03136}
+.lib-group>button{display:block;width:100%;border:0;background:#eef5f3;text-align:left;font-weight:650;padding:10px;margin:7px 0}.lib-group>button span{background:white;border-radius:20px;padding:2px 8px;font-size:.78rem}
+.lib-bulk{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:9;justify-content:center;width:max-content;max-width:95vw;border:1px solid #94b5ae;background:#173f40;color:white;border-radius:12px;padding:10px 14px;box-shadow:0 6px 24px #133d3933;animation:lib-rise .16s ease-out}.lib-bulk button{color:#153f3a}.lib-bulk .danger{color:#9a2727}.lib-shell button:disabled,.lib-bulk button:disabled{opacity:.5;cursor:default}
+.lib-modal,.lib-drawer{color:#173e40;border:1px solid #c7d6d3;background:white;max-width:96vw;padding:22px;box-shadow:0 8px 35px #15353430}.lib-modal{border-radius:12px;width:360px}.lib-drawer{position:fixed;inset:0 0 0 auto;margin:0;width:min(440px,96vw);height:100dvh;max-height:100dvh;overflow:auto}.lib-drawer::backdrop,.lib-modal::backdrop{background:#143b3c45}.lib-drawer header,.lib-modal header{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}.lib-drawer h2,.lib-modal h2{font-size:1.22rem;overflow-wrap:anywhere}.lib-drawer dt{font-weight:650;margin-top:8px}.lib-drawer dd{margin:0;overflow-wrap:anywhere;white-space:pre-wrap}.lib-drawer fieldset{min-width:0;border:0;padding:0}.lib-drawer label,.lib-modal label{display:block;margin:10px 0}.lib-drawer footer{margin-top:15px}.lib-dropping .lib-shell:after{content:"Drop files to upload";display:grid;place-items:center;position:fixed;inset:10%;z-index:15;background:#e5f6f2ef;border:2px dashed #358578;border-radius:16px;pointer-events:none;font-size:1.5rem;font-weight:650}
+@keyframes lib-rise{from{bottom:-35px;opacity:0}}
+@media(max-width:980px){.lib-row{flex-wrap:wrap}.lib-tools{justify-content:flex-end;flex:1 1 100%}.lib-bulk{bottom:65px}.lib-info{min-width:45%}}
+@media(prefers-reduced-motion:reduce){.lib-bulk{animation:none}}
+`;
+document.head.append(libraryStyle);
 
 // =========================================================================
 
@@ -1014,7 +1156,7 @@ async function createTask(form) {
   await reload();
 }
 
-async function handleAgent(message) {
+async function handleAgent(message,fileIds) {
   if (state.busy) return;
   state.busy = true;
   state.pendingActions = [];
@@ -1023,7 +1165,7 @@ async function handleAgent(message) {
   state.messages.push({ role: 'assistant', text: 'Interpreting your update…' });
   render();
   try {
-    const result = await api('/agent/interpret', { method: 'POST', body: { message } });
+    const result = await api('/agent/interpret', { method: 'POST', body: { message,fileIds } });
     state.messages.pop();
     state.messages.push({ role: 'assistant', text: result.reply || 'No response.' });
     state.pendingActions = result.actions || [];state.proposalId=result.proposalId||null;
@@ -1480,7 +1622,8 @@ document.addEventListener('input', e => {
   if (e.target.id === 'lib-search') {
     state.libSearch = e.target.value;
     const shown = filteredFiles();
-    $('lib-files-target').innerHTML = renderFileListOrMatrix(shown);
+    $('lib-files-target').innerHTML = groupedLibrary(shown);
+    $('lib-active').innerHTML=libActive();libSuggestions();
     $('lib-count').textContent = '(' + shown.length + ' of ' + state.data.files.length + ')';
   }
 });
@@ -1551,9 +1694,9 @@ document.addEventListener('change', async e => {
     uploadFiles(files);
     return;
   }
-  if (t.id === 'select-all-files') {
-    const shownIds = filteredFiles().map(f => f.id);
-    state.selectedFiles = t.checked ? shownIds : [];
+  if (t.hasAttribute('data-select-group')) {
+    const ids = Array.from(t.closest('table').querySelectorAll('[data-select-file]'),x=>Number(x.dataset.selectFile));
+    state.selectedFiles = t.checked ? [...new Set([...state.selectedFiles,...ids])] : state.selectedFiles.filter(id=>!ids.includes(id));
     render();
     return;
   }
