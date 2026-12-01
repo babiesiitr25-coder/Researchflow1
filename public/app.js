@@ -1055,19 +1055,15 @@ body:has(.library-workbench) .sidebar{background:#111827}
 .lib-bulk .lib-menu>div{bottom:100%;right:0}.lib-bulk .lib-menu button{color:#183d3a}.lib-bulk .lib-menu summary{font-size:.88rem}
 @container(max-width:800px){.library-workbench .lib-row{grid-template-columns:auto auto auto minmax(0,1fr)}.library-workbench .lib-tools{grid-column:4;justify-content:flex-start;flex-wrap:wrap}.lib-view label{min-width:0}}
 @container(max-width:500px){.library-heading{display:grid}.library-actions{justify-content:space-between}.library-actions .lib-filter-panel{left:0;right:auto;width:min(285px,78vw)}.library-workbench .lib-searchline{display:grid;grid-template-columns:1fr auto auto}.library-workbench .lib-find{min-width:0}.library-workbench .lib-view strong{flex:1 1 65%}.library-workbench .lib-tools{grid-column:1/-1}.library-workbench .lib-row{gap:6px}.library-workbench .lib-view select{max-width:9rem}}
-body:has(.library-workbench) .sidebar{background:#173c3b}
-.library-workbench{font-family:Inter,"Segoe UI",sans-serif;color:#253c40;background:white}
+.library-workbench{font-family:Inter,"Segoe UI",sans-serif;color:var(--ink);background:white}
 .library-workbench button,.library-workbench select,.library-workbench summary{font-family:inherit}
 .library-workbench .library-heading{padding-bottom:16px;border-bottom:1px solid #e1e8e6}
 .rf-projects{margin:20px 0 12px}.rf-projects header,.rf-projects nav{display:flex;align-items:center;gap:8px}
 .rf-projects header{justify-content:space-between}.rf-projects h2{font-size:1rem;margin:0}
 .rf-projects nav{overflow-x:auto;padding:8px 0 4px}.rf-projects nav button{white-space:nowrap}
-.rf-projects .lib-chip,.library-actions>.lib-chip{border-radius:7px;background:#fff;color:#335451}
-.rf-projects nav .chosen{background:#235750;color:white;border-color:#235750}
-.library-workbench .library-phases{background:#f6f9f8;margin:0 0 18px;padding:0 4px}
-.library-workbench .lib-row .lib-ext{background:#eef3f2;color:#4a605e}
-.library-workbench .lib-info .lib-title{font-weight:600;color:#203d3a}
-.library-workbench .lib-info .lib-chip{background:transparent;border:0;padding:2px 3px;color:#536d69}
+.rf-projects .lib-chip,.library-actions>.lib-chip{border-radius:7px;background:#fff;color:var(--ink)}
+.rf-projects nav .chosen{background:#076a56;color:white;border-color:#076a56}
+.library-workbench .library-phases{margin:0 0 18px;padding:0 4px}
 .library-workbench .lib-row{grid-template-columns:auto auto auto minmax(0,1fr) auto;align-items:center}
 .library-workbench .lib-row .lib-tools{grid-column:auto}.library-workbench .lib-menu label{display:grid;gap:3px;padding:7px;font-size:.8rem}
 .library-workbench .lib-menu select{width:100%;max-width:none}.library-workbench .rf-display summary{font-size:.85rem}
