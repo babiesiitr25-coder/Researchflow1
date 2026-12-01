@@ -647,7 +647,7 @@ const libOptions=(items,chosen)=>items.map(s=>`<option ${s===chosen?'selected':'
 const libButton=(action,value,label,active=false)=>`<button type="button" class="lib-chip${active?' chosen':''}" data-lib-action="${action}" data-value="${esc(value)}" aria-pressed="${active}">${esc(label)}</button>`;
 function filteredFiles(){
   const l=libraryState();
-  const files=baseLibraryFilter().filter(f=>(!l.project||projectFiles(f,l.project))&&(!l.collection||fileCollections(f).includes(l.collection))&&(!l.tag||f.tags?.includes(l.tag))&&[...l.flags].every(k=>libFlags[k](f)));
+  const files=baseLibraryFilter().filter(f=>(!l.unfiled||!(state.data.libraryProjects||[]).some(p=>projectFiles(f,p)))&&(!l.project||projectFiles(f,l.project))&&(!l.collection||fileCollections(f).includes(l.collection))&&(!l.tag||f.tags?.includes(l.tag))&&[...l.flags].every(k=>libFlags[k](f)));
   const modified=f=>Math.max(Date.parse(f.modified_at||f.created_at)||0,Date.parse(f.ai_review_data?.analyzed_at)||0);
   return files.sort((a,b)=>Number(libFlags.Pinned(b))-Number(libFlags.Pinned(a))||
     (l.sort===libSorts[1]?modified(b)-modified(a):l.sort===libSorts[2]?a.original_name.localeCompare(b.original_name):l.sort===libSorts[3]?b.bytes-a.bytes:l.sort===libSorts[4]?readingStatuses.indexOf(a.reading_status||'To Read')-readingStatuses.indexOf(b.reading_status||'To Read'):Date.parse(b.created_at)-Date.parse(a.created_at))||b.id-a.id);
@@ -689,13 +689,13 @@ function libRow(f){
     <button class="lib-star" data-lib-action="pin" data-value="${id}" aria-label="${pin?'Unpin':'Pin'} ${esc(f.original_name)}" aria-pressed="${pin}" ${libWritable()?'':'disabled'}>${pin?'★':'☆'}</button>
     <span class="lib-ext ${/^(pdf|inp|docx|csv|xlsx)$/.test(ext)?ext:''}">${esc(ext.toUpperCase().slice(0,6))}</span>
     <div class="lib-info"><button class="lib-title" data-lib-action="preview" data-value="${id}">${esc(f.original_name)}</button>
-    <small>${esc(f.citation_meta?.authors||f.uploader_name)} · ${shortDate(f.created_at)} · ${formatBytes(f.bytes)}</small>
+    <small>${esc(f.citation_meta?.authors||f.uploader_name)}</small>
     ${tags.slice(0,2).map(t=>libButton('tag',t,'#'+t)).join(' ')} ${tags.length>2?libButton('preview',id,'+'+(tags.length-2)):''}</div>
-    <div class="lib-tools">${libMenu(f)}</div></article>`;
+    <time class="explorer-date">${shortDate(f.created_at)}</time><span class="explorer-size">${formatBytes(f.bytes)}</span><div class="lib-tools">${libMenu(f)}</div></article>`;
 }
 function libRows(files){
   if(state.libView==='matrix')return renderFileListOrMatrix(files);
-  return files.map(libRow).join('');
+  return '<div class="explorer-columns" aria-hidden="true"><span>Name</span><span>Date added</span><span>Size</span></div>'+files.map(libRow).join('');
 }
 function groupedLibrary(files){
   if(!files.length)return empty('⌕',state.data.files.length?'No matching files':'Your library is empty',state.data.files.length?'Clear a filter or try a different search.':'Upload files or import a reference to begin.');
@@ -718,12 +718,36 @@ function libBulk(){
   <details class="lib-menu"><summary>More</summary><div>${libWritable()?libButton('assign','','Add to collection')+libButton('phase','','Move to phase')+libButton('status','','Change status')+'<button class="danger" data-lib-action="delete">Delete selected</button>':''}
   ${libButton('bib','','Export BibTeX')}<button data-lib-action="compare" ${count<2?'disabled':''}>Compare in AI agent</button></div></details><button class="lib-chip" id="clear-selected-btn" aria-label="Clear selection">×</button></aside>`;
 }
+function explorerLocation(kind,action,value,name,count){
+  return `<button type="button" class="explorer-item" data-lib-action="${action}" data-value="${esc(value)}">
+    <i aria-hidden="true" class="explorer-icon ${kind}"></i><span><strong>${esc(name)}</strong>
+    <small>${count} file${count===1?'':'s'}</small></span></button>`;
+}
 function projectNavigation(all){
-  const l=libraryState(),projects=state.data.libraryProjects||[];
-  const projectTab=(value,label)=>libButton('project',value,label,l.project===value);
-  return `<section class="rf-projects"><header><h2>Projects</h2>${libWritable()?libButton('new-project','','+ New project'):''}</header>
-    <nav aria-label="Library projects">${projectTab('','All research')}${projects.map(p=>projectTab(p,p)).join('')}</nav></section>
-    ${l.project?phaseTabs(all.filter(f=>projectFiles(f,l.project))):''}`;
+  const l=libraryState(),project=l.project,projects=state.data.libraryProjects||[];
+  const phase=state.libPhaseFilter;
+  const current=l.collection|| (phase!=='All'?phase:l.unfiled?'Unfiled files':l.browseFiles?'All files':'');
+  const path='<nav class="explorer-path" aria-label="Folder path">'+libButton('project','','Research library')+
+    (project?' <span>›</span> '+libButton('project',project,project):'')+
+    (current?' <span>›</span> <strong>'+esc(current)+'</strong>':'')+'</nav>';
+  if(current)return path;
+  const contents=project?all.filter(f=>projectFiles(f,project)):all;
+  const location=(kind,action,value,label,count)=>explorerLocation(kind,action,value,label,count);
+  const group=(title,items)=>items.length?'<section class="explorer-section"><h2>'+title+'</h2><div class="explorer-grid">'+items.join('')+'</div></section>':'';
+  const shortcuts=[location('folder','scope-all','','All files',contents.length)];
+  let groups='';
+  if(project){
+    const phaseNames=[...new Set([...phases,...contents.map(f=>f.project_phase||'Other')])];
+    const topicItems=phaseNames.map(name=>location('folder','subsection',name,name,contents.filter(f=>(f.project_phase||'Other')===name).length));
+    const populated=topicItems.filter((_,i)=>contents.some(f=>(f.project_phase||'Other')===phaseNames[i]));
+    const emptyTopics=topicItems.filter(item=>!populated.includes(item));
+    groups=group('Folders',populated)+group('Collections',libNames().filter(n=>collectionProject(n)===project).map(n=>location('folder','collection',n,n,contents.filter(f=>fileCollections(f).includes(n)).length)));
+    if(emptyTopics.length)groups+='<details class="explorer-empty"><summary>Empty folders ('+emptyTopics.length+')</summary><div class="explorer-grid">'+emptyTopics.join('')+'</div></details>';
+  }else{
+    groups=group('Project drives',projects.map(name=>location('drive','project',name,name,all.filter(f=>projectFiles(f,name)).length)));
+    shortcuts.push(location('folder','unfiled','','Unfiled files',all.filter(f=>!projects.some(name=>projectFiles(f,name))).length));
+  }
+  return path+'<div class="explorer-locations">'+groups+group('File locations',shortcuts)+'</div>';
 }
 function libraryMetrics(files){
   return '<div class="library-metrics">'+libButton('scope-all','',files.length+' files')+
@@ -733,15 +757,6 @@ function librarySettings(project){
   const actions=(project&&libWritable()?libButton('add-project-files','','Add existing files')+libButton('delete-project','','Delete project'):'')+
     (state.workspace.role==='owner'?libButton('reset-library','','Manage / Reset Library'):'');
   return actions?'<details class="lib-menu"><summary aria-label="Library settings">⋮</summary><div>'+actions+'</div></details>':'';
-}
-function phaseTabs(files){
-  const counts=new Map();
-  for(const f of files){const p=f.project_phase||'Other';counts.set(p,(counts.get(p)||0)+1);}
-  const active=[...new Set([...phases,...counts.keys()])].filter(p=>counts.has(p)||state.libPhaseFilter===p);
-  const tab=p=>libButton('subsection',p,p+' · '+(counts.get(p)||0),state.libPhaseFilter===p);
-  const more=phases.filter(p=>!active.includes(p));
-  return '<nav class="library-phases" aria-label="Project subsections"><div>'+libButton('subsection','All','All files',state.libPhaseFilter==='All')+active.map(tab).join('')+'</div>'+
-    (more.length?'<details class="lib-menu"><summary aria-label="More subsections">More</summary><div>'+more.map(tab).join('')+'</div></details>':'')+'</nav>';
 }
 async function confirmLibraryDeletion(mode,ids=[]){
   const workspaceId=state.workspace.id,project=mode==='project'?library.project:undefined;
@@ -795,8 +810,9 @@ function filesPage(){
   const top=[...freq].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).slice(0,7);
   const flag=k=>libButton('flag',k,k,l.flags.has(k));
   const scoped=l.project?all.filter(f=>projectFiles(f,l.project)):all;
-  return `<section class="lib-shell card library-workbench"><header class="library-heading"><div>
+  return `<section class="lib-shell card library-workbench explorer ${state.libSearch||l.flags.size||l.tag||state.libStatusFilter!=='All'?'explorer-filtered':''}"><header class="library-heading"><div>
   <h1>Research library</h1>${libraryMetrics(scoped)}</div><div class="library-actions">
+  ${!l.project&&libWritable()?libButton('new-project','','+ New project'):''}
   ${l.project&&libWritable()?libButton('add-project-files','','Add from library'):''}
   ${libWritable()?'<details class="lib-filter-menu"><summary class="button solid">+ Add Research</summary><div class="lib-filter-panel library-add">':''}
   ${libWritable() ? `<button id="browse-files" title="Upload research files up to 15 MiB each" class="button solid">+ Upload Files</button><input type="file" multiple hidden id="file-input" accept=".pdf,.docx,.xlsx,.csv,.txt,.md,.json,.inp,.dat,.log,.sta,.msg,.odb,.py,.png,.jpg,.jpeg,.zip">
@@ -809,11 +825,11 @@ function filesPage(){
   <div class="lib-chips">${top.map(([t])=>libButton('tag',t,'#'+t,l.tag===t)).join('')}${['Has Notes','Pinned','Unreviewed'].map(flag).join('')}</div>
   </div></details></div>
 
-  <div id="lib-active" class="lib-chips">${libActive()}</div>
+  <div class="explorer-results"><div id="lib-active" class="lib-chips">${libActive()}</div>
   <div class="lib-view"><input type="checkbox" id="lib-select-all" aria-label="Select all matching files" ${shown.length&&shown.every(f=>state.selectedFiles.includes(f.id))?'checked':''} ${shown.length?'':'disabled'}><strong id="lib-count">${shown.length} of ${all.length} files</strong>
   <details class="lib-menu rf-display"><summary>View options</summary><div><label>Sort <select class="lib-pill" id="lib-sort">${libOptions(libSorts,l.sort)}</select></label><label>Group by <select class="lib-pill" id="lib-group">${libOptions(libGroups,l.group)}</select></label>
   <button class="lib-chip ${state.libView==='list'?'chosen':''}" data-lib-view="list">List View</button><button class="lib-chip ${state.libView==='matrix'?'chosen':''}" data-lib-view="matrix">Literature Matrix</button></div></details></div>
-  <div id="lib-files-target">${!shown.length&&l.project&&!state.libSearch&&!l.flags.size&&!l.tag&&!l.collection&&state.libStatusFilter==='All'?empty('▤',state.libPhaseFilter==='All'?'No files in this project yet':'No files in '+state.libPhaseFilter+' yet',libWritable()?'Add existing files or upload a file to this subsection.':'Files added by your team will appear here.'):groupedLibrary(shown)}</div></section>${libBulk()}${renderActiveReviewDrawer()}${renderComparisonPanel()}`;
+  <div id="lib-files-target">${!shown.length&&l.project&&!state.libSearch&&!l.flags.size&&!l.tag&&!l.collection&&state.libStatusFilter==='All'?empty('▤',state.libPhaseFilter==='All'?'No files in this project yet':'No files in '+state.libPhaseFilter+' yet',libWritable()?'Add existing files or upload a file to this subsection.':'Files added by your team will appear here.'):groupedLibrary(shown)}</div></div></section>${libBulk()}${renderActiveReviewDrawer()}${renderComparisonPanel()}`;
 }
 function libSuggestions(){
   const q=state.libSearch.trim().toLowerCase(),box=$('lib-suggest');
@@ -904,7 +920,7 @@ document.addEventListener('click',async e=>{
       return;
     }
     if(a==='new-project'){
-      libChoice('New project',null,async name=>{await writeOrganization('project',name);l.project=name;l.collection='';await reload({quiet:true});});return;
+      libChoice('New project',null,async name=>{await writeOrganization('project',name);l.browseFiles=l.unfiled=false;l.project=name;l.collection='';await reload({quiet:true});});return;
     }
     if(a==='new'){
       libChoice('New collection',null,async name=>{
@@ -919,12 +935,13 @@ document.addEventListener('click',async e=>{
         await writeOrganization('move',name,l.project);l.collection='';await reload({quiet:true});
       });return;
     }
-    if(a==='project'){l.project=v;l.collection='';state.libPhaseFilter='All';l.flags.clear();l.tag=state.libSearch='';state.libStatusFilter='All';l.collapsed.clear();}
+    if(a==='project'){l.browseFiles=l.unfiled=false;l.project=v;l.collection='';state.libPhaseFilter='All';l.flags.clear();l.tag=state.libSearch='';state.libStatusFilter='All';l.collapsed.clear();}
     if(a==='subsection'){state.libPhaseFilter=v===state.libPhaseFilter?'All':v;l.collection='';}
     if(a==='add-project-files'){addProjectFiles();return;}
     if(a==='remove-project'){l.project='';l.collection='';state.libPhaseFilter='All';}
     if(['delete','delete-project','reset-library'].includes(a)){await confirmLibraryDeletion({'delete':'selected','delete-project':'project','reset-library':'reset'}[a],a==='delete'?ids:[]);return;}
-    if(a==='scope-all'){l.flags.clear();l.tag=l.collection=state.libSearch='';state.libPhaseFilter=state.libStatusFilter='All';}
+    if(a==='unfiled'){l.unfiled=true;l.browseFiles=true;}
+    if(a==='scope-all'){l.browseFiles=true;l.unfiled=false;l.flags.clear();l.tag=l.collection=state.libSearch='';state.libPhaseFilter=state.libStatusFilter='All';}
     if(a==='tags'){
       libChoice('Add tags (comma-separated)',null,async value=>{
         const tags=value.split(',').map(t=>t.trim()).filter(Boolean);
@@ -936,7 +953,7 @@ document.addEventListener('click',async e=>{
       if(files.length)downloadText('researchflow-references.bib',files.map(buildBibtexFallback).join('\n\n'),'application/x-bibtex');else toast('Select a reference file to export.',true);return;
     }
     if(a==='compare'){await handleAgent('Compare these '+ids.length+' selected research files. Cite each source and identify similarities, differences, and gaps in the available evidence.',ids);return;}
-    if(a==='clear'){l.flags.clear();l.tag=l.collection=l.project=state.libSearch='';state.libStatusFilter=state.libPhaseFilter='All';}
+    if(a==='clear'){l.unfiled=false;l.browseFiles=true;l.flags.clear();l.tag=l.collection=l.project=state.libSearch='';state.libStatusFilter=state.libPhaseFilter='All';}
     if(a==='remove-phase')state.libPhaseFilter='All';
     if(a==='remove-status')state.libStatusFilter='All';
     if(a==='remove-search')state.libSearch='';
@@ -1069,6 +1086,24 @@ body:has(.library-workbench) .sidebar{background:#111827}
 .library-workbench .lib-menu select{width:100%;max-width:none}.library-workbench .rf-display summary{font-size:.85rem}
 .library-workbench .lib-filter-panel{margin-top:0}.library-workbench .lib-menu[open]{z-index:8}
 .library-workbench .lib-menu>div{max-height:55vh;overflow:auto}
+/* Project drives, folders and file details */
+.explorer-path{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:16px 0;padding:9px 12px;border:1px solid #cad5dd;border-radius:5px;color:#274353;background:#f8fafc;font-size:.88rem}
+.explorer-path button{border:0;background:none;padding:2px;color:#17556a;font-weight:600}
+.explorer-section{margin:18px 0}.explorer-section h2{font-size:1rem;border-bottom:1px solid #d9e0e5;padding-bottom:7px;margin:0 0 8px}
+.explorer-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(235px,100%),1fr));gap:5px 14px}
+.explorer-item{display:flex;align-items:center;text-align:left;gap:14px;padding:11px;border:1px solid transparent;background:white;color:#202a37;border-radius:5px;cursor:pointer;font:inherit;min-width:0}
+.explorer-item:hover,.explorer-item:focus-visible{background:#eaf4fe;border-color:#9dc5ee}.explorer-item span{min-width:0}.explorer-item strong{font-size:.94rem;overflow-wrap:anywhere}.explorer-item small{display:block;margin-top:3px;color:#506271}
+.explorer-icon{position:relative;display:inline-block;flex:0 0 43px;height:28px}
+.explorer-icon.drive{background:linear-gradient(#eff4f8 0%,#cdd6df 57%,#667889 58%,#465867 100%);border:1px solid #607282;border-radius:5px;box-shadow:0 2px 2px #26354328}
+.explorer-icon.drive:after{content:"";position:absolute;bottom:3px;right:5px;width:5px;height:3px;background:#98f3b4;border-radius:1px}
+.explorer-icon.folder{height:27px;background:linear-gradient(#ffe99b,#f8c452);border:1px solid #d2962c;border-radius:2px 4px 4px 4px}
+.explorer-icon.folder:before{content:"";position:absolute;top:-6px;left:-1px;width:20px;height:6px;background:#f2bd4f;border:1px solid #d2962c;border-bottom:0;border-radius:4px 5px 0 0}
+.explorer-empty{margin:10px 0;color:#475969;font-size:.85rem}.explorer-empty summary{cursor:pointer}.explorer-empty .explorer-grid{margin-top:10px}
+.explorer:has(.explorer-locations):not(.explorer-filtered) .explorer-results,.explorer-filtered .explorer-locations{display:none}
+.explorer.library-workbench .lib-row,.explorer-columns{display:grid;grid-template-columns:18px 24px 42px minmax(0,1fr) 7rem 5rem 32px;gap:8px;align-items:center;padding:8px 4px}
+.explorer-columns{background:#f4f7fa;color:#435467;font-size:.78rem;border-bottom:1px solid #d7dfe5}.explorer-columns span:first-child{grid-column:1/5;padding-left:4px}
+.explorer-date,.explorer-size{font-size:.8rem;color:#495c68;font-variant-numeric:tabular-nums}
+@container(max-width:640px){.explorer.library-workbench .lib-row,.explorer-columns{grid-template-columns:16px 20px 35px minmax(0,1fr) 32px;gap:4px}.explorer-date,.explorer-size,.explorer-columns span:not(:first-child){display:none}}
 @media(prefers-reduced-motion:reduce){.lib-bulk{animation:none}}
 `;
 document.head.append(libraryStyle);
@@ -1815,6 +1850,7 @@ document.addEventListener('input', e => {
   }
   if (e.target.id === 'lib-search') {
     state.libSearch = e.target.value;
+    e.target.closest('.explorer')?.classList.toggle('explorer-filtered',Boolean(state.libSearch||library.flags.size||library.tag||state.libStatusFilter!=='All'));
     const shown = filteredFiles();
     $('lib-files-target').innerHTML = groupedLibrary(shown);
     const select=$('lib-select-all');select.disabled=!shown.length;select.checked=shown.length>0&&shown.every(f=>state.selectedFiles.includes(f.id));
