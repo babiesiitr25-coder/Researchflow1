@@ -714,7 +714,7 @@ function libBulk(){
   if(!count)return '';
   return `<aside class="lib-bulk" aria-label="Selected file actions"><strong>${count} selected</strong>
   ${count>=2?'<button class="lib-chip" id="compare-selected-btn">Compare files</button>':''}
-  ${libButton('analyze-selection','','Analyze')}${libWritable()?libButton('tags','','Tag files')+libButton('to-project','','Add to project'):''}
+  ${count===1?`<button class="lib-chip" data-open-review="${state.selectedFiles[0]}">Analyze</button>`:libButton('analyze-selection','','Analyze')}${libWritable()?libButton('tags','','Tag files')+libButton('to-project','','Add to project'):''}
   <details class="lib-menu"><summary>More</summary><div>${libWritable()?libButton('assign','','Add to collection')+libButton('phase','','Move to phase')+libButton('status','','Change status')+'<button class="danger" data-lib-action="delete">Delete selected</button>':''}
   ${libButton('bib','','Export BibTeX')}<button data-lib-action="compare" ${count<2?'disabled':''}>Compare in AI agent</button></div></details><button class="lib-chip" id="clear-selected-btn" aria-label="Clear selection">×</button></aside>`;
 }
