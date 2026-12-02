@@ -1119,7 +1119,7 @@ function recordLink(kind, id) {
   const rows = {task: state.data.tasks, file: state.data.files, note: state.data.notes}[kind];
   const row = rows?.find(r => r.id === id);
   if (!row) return '';
-  const label = row.title || row.original_name || row.body.slice(0,65);
+  const label = row.title || row.original_name || (unpackNote(row.body).title||unpackNote(row.body).body).slice(0,65);
   return `<button type="button" class="tiny-btn" data-record="${kind}" data-record-id="${id}">${esc(label)}</button>`;
 }
 
@@ -1144,11 +1144,11 @@ function parseBlocks(body){
   return body.split(/(\x60{3}[^\n]*\n[\s\S]*?\n\x60{3}|\$\$[\s\S]*?\$\$)/g).filter(Boolean).flatMap(part=>{
     if(part.startsWith('\x60\x60\x60'))return [{type:'Code',value:part.slice(part.indexOf('\n')+1,-4)}];
     if(part.startsWith('$$'))return [{type:'Equation',value:part.slice(2,-2).trim()}];
-    return part.split(/\n\s*\n/).map(x=>x.trim()).filter(Boolean).map(x=>({type:x.split('\n').every(l=>l.startsWith('|'))?'Table':'Text',value:x}));
+    return part.split(/\n\s*\n/).map(x=>x.trim()).filter(Boolean).map(x=>x.split('\n').every(l=>l.startsWith('> '))?{type:'Quote',value:x.replace(/^> /gm,'')} : ({type:x.split('\n').every(l=>l.startsWith('|'))?'Table':'Text',value:x}));
   });
 }
 function serializeBlocks(blocks){
-  return blocks.map(({type,value})=>type==='Equation'?'$$\n'+value+'\n$$':type==='Code'?'\x60\x60\x60\n'+value+'\n\x60\x60\x60':value).join('\n\n').trim();
+  return blocks.map(({type,value})=>type==='Quote'?value.split('\n').map(line=>'> '+line).join('\n'):type==='Equation'?'$$\n'+value+'\n$$':type==='Code'?'\x60\x60\x60\n'+value+'\n\x60\x60\x60':value).join('\n\n').trim();
 }
 function ensureRenderers(){
   if(rendererPromise)return rendererPromise;
@@ -1168,7 +1168,7 @@ function decorateNotes(){
 }
 function inlineWidgets(value){
   return String(value).split(/(\[\[(?:cite|file|task|user):\d+\]\])/g).map(part=>{
-    const m=part.match(/^\[\[(cite|file|task|user):(\d+)\]\]$/);if(!m)return esc(part);
+    const m=part.match(/^\[\[(cite|file|task|user):(\d+)\]\]$/);if(!m)return esc(part).replace(/(?:[\w.-]+\.(?:inp|csv|py|msg|dat|docx|pdf|log|sta)|\*Controls)\b/gi,token=>'<code>'+token+'</code>');
     const id=Number(m[2]);
     if(m[1]==='task'){const t=taskById(id);return t?recordLink('task',id)+' '+statusPill(t.status):'Archived task';}
     if(m[1]==='user')return '<strong>@'+esc(state.data.members.find(u=>u.id===id)?.name||'Former teammate')+'</strong>';
@@ -1182,18 +1182,20 @@ function tableRows(text){return text.split('\n').filter(Boolean).map(l=>l.replac
 function citationEntry(file){
   if(citationStyle==='BibTeX')return '<pre>'+esc(buildBibtexFallback(file))+'</pre>';
   const c=file.citation_meta||{},title=c.title||file.original_name,authors=c.authors||'',year=c.year||'n.d.',journal=c.journal||'',doi=c.doi?' https://doi.org/'+c.doi:'';
-  if(citationStyle==='MLA')return esc([authors, '“'+title+'.”',journal, c.year].filter(Boolean).join(' ')+doi);
+  if(citationStyle==='Chicago')return [authors&&esc(authors)+'.',journal?'“'+esc(title)+'.”':'<i>'+esc(title)+'</i>.',journal&&'<i>'+esc(journal)+'</i>',journal?'('+esc(year)+').':esc(year)+'.'].filter(Boolean).join(' ')+esc(doi);
+  if(citationStyle==='MLA')return [authors&&esc(authors)+'.', '“'+esc(title)+'.”', journal&&'<i>'+esc(journal)+'</i>,',esc(year)+'.'].filter(Boolean).join(' ')+esc(doi);
   return esc([authors, '('+year+').',title+'.',journal].filter(Boolean).join(' ')+doi);
 }
 function displayNote(n){
   const blocks=parseBlocks(n.body);
   const content=blocks.map(b=>{
+    if(b.type==='Quote')return '<blockquote>'+inlineWidgets(b.value)+'</blockquote>';
     if(b.type==='Code')return '<pre><code class="rf-note-code">'+esc(b.value)+'</code></pre>';
     if(b.type==='Equation')return '<div data-equation="'+esc(b.value)+'">'+esc(b.value)+'</div>';
     if(b.type==='Table')return '<div class="task-table-wrap"><table class="task-table">'+tableRows(b.value).map((row,i)=>'<tr>'+row.map(c=>i?'<td>'+inlineWidgets(c)+'</td>':'<th>'+inlineWidgets(c)+'</th>').join('')+'</tr>').join('')+'</table></div>';
     return '<p style="white-space:pre-wrap">'+inlineWidgets(b.value)+'</p>';
   }).join('');
-  const ids=new Set([...(n.source_ids||[]),n.source_id].filter(Boolean)),sources=state.data.files.filter(f=>ids.has(f.id));
+  const ids=new Set(noteSources(n)),sources=state.data.files.filter(f=>ids.has(f.id));
   return content+(sources.length?'<h4>References · '+citationStyle+'</h4>'+sources.map(f=>'<div>'+citationEntry(f)+'</div>').join(''):'');
 }
 function blockEditor(b,i){
@@ -1204,26 +1206,131 @@ function blockEditor(b,i){
   }
   return '<section class="mini-tip" data-block-wrap="'+i+'"><div class="panel-heading">'+b.type+'<button type="button" class="text-link" data-remove-block="'+i+'">Remove</button></div>'+input+'</section>';
 }
-function notesPage(){
-  if(notebookWorkspace!==state.workspace.id){draftPage=newDraft();notebookWorkspace=state.workspace.id;}
-  const d=draftPage;
-  queueMicrotask(decorateNotes);
-  return pageHeading('RESEARCH JOURNAL','Research notebook','Link evidence, equations, observations and decisions in shared pages.')+
-    '<section class="card panel"><div class="panel-heading">'+(d.id?'Edit notebook page':'New notebook page')+'</div><form id="note-form"><div class="form-grid"><label>Related task<select class="field" name="taskId">'+recordOptions(state.data.tasks,'title').replace('value="'+d.taskId+'"','selected value="'+d.taskId+'"')+'</select></label><label>Primary source<select class="field" name="sourceId">'+recordOptions(state.data.files,'original_name').replace('value="'+d.sourceId+'"','selected value="'+d.sourceId+'"')+'</select></label></div>'+
-    '<div data-peer-view="'+esc(d.id?'Editing notebook page '+d.id:'Research notebook')+'">'+participantBadges(nearby.filter(p=>p.view===(d.id?'Editing notebook page '+d.id:'Research notebook')))+'</div>'+d.blocks.map(blockEditor).join('')+'<div class="rf-tools">'+['Text','Equation','Code','Table'].map(k=>'<button type="button" class="tiny-btn" data-add-block="'+k+'">＋ '+k+'</button>').join('')+
-    '<label>Insert <select id="inline-record" class="field"><option value="">Mention, task or citation…</option>'+[['user',state.data.members,'name'],['task',state.data.tasks,'title'],['cite',state.data.files,'original_name']].map(([k,rows,field])=>'<optgroup label="'+k+'">'+rows.map(r=>'<option value="'+k+':'+r.id+'">'+esc(r[field])+'</option>').join('')+'</optgroup>').join('')+'</select></label></div>'+
-    '<p class="small-text muted">Type /code, /math or /table at the start of a text block. Use @, #link or [[cite]] to choose a workspace record.</p><div class="file-drop" id="note-drop"><label>Attach a plot or dataset <input type="file" multiple id="note-attachment"></label></div><div aria-live="polite" id="note-upload-status"></div><button type="submit" class="button solid">Save notebook page</button> <button type="button" class="tiny-btn" id="reset-draft">New draft</button></form></section>'+
-    '<div class="panel-heading section-spacer">Notebook pages <label>References <select id="citation-style">'+['APA','MLA','BibTeX'].map(k=>'<option '+(k===citationStyle?'selected':'')+'>'+k+'</option>').join('')+'</select></label></div>'+
-    state.data.notes.map(n=>'<article tabindex="-1" id="note-'+n.id+'" class="card panel section-spacer"><div class="panel-heading">'+esc(n.author_name)+' · '+timeDate(n.created_at)+'<span><button class="tiny-btn" data-edit-note="'+n.id+'">Edit</button> <button class="tiny-btn" data-note-ai="'+n.id+'">Ask agent</button> <button class="text-link" data-delete-note="'+n.id+'">Delete</button></span></div>'+displayNote(n)+recordLink('task',n.task_id)+recordHistory('note',n.id)+'</article>').join('');
+const notebookTypes=['Research note','Simulation log','Lab run','Experimental protocol','Close reading','Archival note','Interview note','Conceptual argument'];
+const reviewStates=['Unreviewed','In review','Reviewed','Verified'];
+const notebookView={open:false,query:'',type:'',source:'',expanded:new Set()};
+const noteOptions=(items,selected)=>items.map(item=>'<option '+(item===selected?'selected':'')+'>'+esc(item)+'</option>').join('');
+function unpackNote(body){
+  const match=body.match(/^<!-- ResearchFlow notebook (.+) -->\n/);
+  if(match){
+    try{
+      const m=JSON.parse(match[1]);
+      if(typeof m.title==='string'&&notebookTypes.includes(m.type)&&reviewStates.includes(m.status))
+        return {...m,body:body.slice(match[0].length)};
+    }catch{}
+  }
+  return {body,title:'',type:'Research note',status:'Unreviewed'};
 }
+function packNote(d){
+  const body=serializeBlocks(d.blocks);
+  if(!body)throw Error('Write something before saving the page.');
+  const meta={title:(d.title||'').trim(),type:d.type||notebookTypes[0],status:d.status||reviewStates[0]};
+  return '<!-- ResearchFlow notebook '+JSON.stringify(meta).replaceAll('<','\\u003c').replaceAll('>','\\u003e')+' -->\n'+body;
+}
+function noteSources(n){
+  const inline=Array.from(n.body.matchAll(/\[\[(?:cite|file):(\d+)\]\]/g),m=>Number(m[1]));
+  return [...new Set([n.source_id,...(n.source_ids||[]),...inline].filter(Boolean))];
+}
+function noteCard(n){
+  const meta=unpackNote(n.body),body=meta.body;
+  const lines=body.split(/\n/).map(line=>line.trim()).filter(Boolean);
+  const title=meta.title||lines[0]?.slice(0,95)||'Untitled note';
+  const summary=(meta.title?body:lines.slice(1).join(' ')||body).replace(/\[\[(cite|file):(\d+)\]\]/g,(_,kind,id)=>state.data.files.find(f=>f.id===Number(id))?.original_name||'Source').replace(/\s+/g,' ').slice(0,240);
+  const expanded=notebookView.expanded.has(n.id),writable=state.workspace.role!=='viewer';
+  const sources=noteSources(n),tasks=[...new Set([n.task_id,...(n.task_ids||[])].filter(Boolean))];
+  return `<article class="nb-card" id="note-${n.id}" tabindex="-1">
+    <div class="nb-byline"><span class="nb-type">${esc(meta.type)}</span><span>${esc(n.author_name)} · ${timeDate(n.created_at)}</span><span class="nb-status">${esc(meta.status)}</span></div>
+    <h2><button data-nb-expand="${n.id}" aria-expanded="${expanded}">${esc(title)}</button></h2>
+    ${expanded?'<div class="nb-body">'+displayNote({...n,body})+recordHistory('note',n.id)+'</div>':'<p class="nb-summary">'+esc(summary)+'</p>'}
+    <div class="nb-links">${tasks.map(id=>recordLink('task',id)).join(' ')} ${sources.map(id=>recordLink('file',id)).join(' ')}</div>
+    <footer><button data-nb-expand="${n.id}" aria-expanded="${expanded}">${expanded?'Collapse':'Expand'}</button>
+    ${writable?'<button data-edit-note="'+n.id+'">Edit</button>':''}<button data-note-ai="${n.id}">Ask agent</button><button data-nb-copy="${n.id}">Copy</button>
+    ${writable?'<button class="nb-delete" data-delete-note="'+n.id+'">Delete</button>':''}</footer></article>`;
+}
+function notebookResults(){
+  const {query,type,source}=notebookView,q=query.trim().toLowerCase();
+  const notes=state.data.notes.filter(n=>{
+    const m=unpackNote(n.body),ids=noteSources(n);
+    return (!type||m.type===type||(type==='Science and engineering'&&notebookTypes.slice(1,4).includes(m.type))||(type==='Humanities and social sciences'&&notebookTypes.slice(4).includes(m.type)))&&(!source||ids.includes(Number(source)))&&
+      (!q||[m.title,m.body,m.type,m.status,n.author_name,...state.data.files.filter(f=>ids.includes(f.id)).map(f=>f.original_name)].join(' ').toLowerCase().includes(q));
+  }).sort((a,b)=>new Date(b.created_at)-new Date(a.created_at)||b.id-a.id);
+  return '<div class="nb-count">'+notes.length+' '+(notes.length===1?'entry':'entries')+'</div>'+notes.map(noteCard).join('')+
+    (notes.length?'':'<p class="nb-empty">'+(state.data.notes.length?'No entries match these filters.':'Your first notebook page will appear here.')+'</p>');
+}
+const notebookCSS=document.createElement('style');notebookCSS.textContent=`.nb-work{max-width:1060px;margin:0 auto;color:#203538;container-type:inline-size}
+.nb-header,.nb-byline,.nb-card footer,.nb-links,.nb-composer .rf-tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.nb-header{justify-content:space-between;margin:6px 0 20px}.nb-header h1{font-size:clamp(1.65rem,3vw,2.2rem);letter-spacing:-.035em;margin:0}
+.nb-bar,.nb-meta{display:grid;grid-template-columns:minmax(190px,2fr) repeat(3,minmax(100px,1fr));gap:10px}
+.nb-work label{display:grid;gap:5px;font-size:.79rem;color:#415453;font-weight:600}.nb-work .field{font:inherit;font-size:.9rem;font-weight:400;width:100%;min-width:0;background:#fff;color:#213432}
+.nb-count{font-size:.82rem;color:#526760;margin:18px 0 8px}.nb-card,.nb-composer,.nb-empty{background:#fff;border:1px solid #d9e2e2;border-radius:10px;padding:clamp(14px,2vw,22px);margin-bottom:12px}
+.nb-card h2{font-size:1.13rem;margin:10px 0 5px;line-height:1.35}.nb-card button:not(.tiny-btn){background:transparent;border:0;font:inherit;color:inherit;cursor:pointer}.nb-card h2 button{text-align:left;padding:0;font-weight:650}
+.nb-byline{color:#516866;font-size:.78rem}.nb-type,.nb-status{padding:3px 7px;border-radius:4px}.nb-type{background:#e5f2ef;color:#21584d;font-weight:650}.nb-status{margin-left:auto;background:#f1f3f6;color:#424e60}
+.nb-summary{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.55;color:#465857;margin:5px 0}
+.nb-links{gap:5px}.nb-links button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,monospace}.nb-links:not(:empty){margin:9px 0}
+.nb-card footer{border-top:1px solid #e7eceb;padding-top:8px;margin-top:12px;color:#23594e;font-size:.82rem}.nb-card footer button{padding:4px}.nb-card footer .nb-delete{margin-left:auto;color:#96413f}
+.nb-body{max-width:78ch;line-height:1.65;overflow-wrap:anywhere}.nb-body pre,.nb-body [data-equation]{max-width:100%;overflow:auto}.nb-body pre{background:#f1f5f6;padding:10px;border-radius:4px}.nb-body blockquote{margin:12px 0;padding:8px 14px;border-left:3px solid #63978a;background:#f4f8f6;font-family:Georgia,serif;white-space:pre-wrap}
+.nb-composer .mini-tip{background:#f8faf9;border:1px solid #dfe7e4;padding:12px;margin:10px 0;border-radius:6px}.nb-composer .panel-heading{margin:0 0 8px}.nb-meta{grid-template-columns:2fr 1fr 1fr}.nb-composer details{margin:10px 0}.nb-composer summary{cursor:pointer;font-size:.86rem;color:#285b50}.nb-composer textarea[aria-label="Code block"],.nb-composer textarea[aria-label="Equation block"],.nb-body code{font-family:ui-monospace,monospace}
+.nb-work button:focus-visible,.nb-work summary:focus-visible{outline:2px solid #167260;outline-offset:2px}.nb-work button:hover{text-decoration:underline}
+@container(max-width:650px){.nb-bar,.nb-meta{grid-template-columns:1fr 1fr}.nb-meta label:first-child,.nb-search{grid-column:1/-1}.nb-card{padding:14px}.nb-status{margin-left:0}}
+@container(max-width:380px){.nb-bar,.nb-meta{grid-template-columns:1fr}.nb-header{gap:8px}.nb-card footer{gap:4px}}
+`;document.head.append(notebookCSS);
+function notesPage(){
+  if(notebookWorkspace!==state.workspace.id){
+    draftPage=newDraft();notebookWorkspace=state.workspace.id;
+    Object.assign(notebookView,{open:false,query:'',type:'',source:'',expanded:new Set()});
+  }
+  const writable=state.workspace.role!=='viewer',open=writable&&notebookView.open;
+  const files=state.data.files.filter(f=>state.data.notes.some(n=>noteSources(n).includes(f.id)));
+  queueMicrotask(decorateNotes);
+  return `<section class="nb-work"><header class="nb-header"><h1>Research notebook</h1>
+    ${writable?'<button class="button solid" id="nb-toggle" aria-expanded="'+open+'">'+(open?'Close editor':draftPage.dirty||draftPage.id||draftPage.title||draftPage.blocks.some(b=>b.value)?'Resume draft':'+ New notebook page')+'</button>':''}</header>
+    ${open?noteComposer(draftPage):''}
+    <div class="nb-bar"><label class="nb-search">Search entries<input class="field" id="nb-query" type="search" placeholder="Title, keyword, author or tag" value="${esc(notebookView.query)}"></label>
+    <label>Entry type<select class="field" id="nb-type"><option value="">All types</option>${noteOptions(['Science and engineering','Humanities and social sciences',...notebookTypes],notebookView.type)}</select></label>
+    <label>Linked source<select class="field" id="nb-source"><option value="">All sources</option>${files.map(f=>'<option value="'+f.id+'" '+(Number(notebookView.source)===f.id?'selected':'')+'>'+esc(f.original_name)+'</option>').join('')}</select></label>
+    <label>References<select class="field" id="citation-style">${noteOptions(['APA','MLA','Chicago','BibTeX'],citationStyle)}</select></label></div>
+    <div id="nb-entries">${notebookResults()}</div></section>`;
+}
+document.addEventListener('click',async event=>{
+  const button=event.target.closest('button');if(!button)return;
+  if(button.id==='nb-toggle'){notebookView.open=!notebookView.open;render();(notebookView.open?document.querySelector('[name="noteTitle"]'):$('nb-toggle'))?.focus();}
+  if(button.dataset.nbExpand){
+    const id=Number(button.dataset.nbExpand),set=notebookView.expanded;
+    if(set.has(id))set.delete(id);else set.add(id);
+    render();document.querySelector('#note-'+id+' [data-nb-expand]')?.focus();
+  }
+  if(button.dataset.nbCopy){
+    const n=state.data.notes.find(n=>n.id===Number(button.dataset.nbCopy)),m=unpackNote(n.body);
+    try{await navigator.clipboard.writeText([m.title,m.body].filter(Boolean).join('\n\n'));toast('Note copied');}catch{toast('Copy unavailable in this browser.',true);}
+  }
+});
+document.addEventListener('input',event=>{
+  const el=event.target;
+  if(el.closest('#note-form'))draftPage.dirty=true;
+  if(el.id==='nb-find-link'){
+    const query=el.value.trim().toLowerCase();
+    for(const option of el.closest('details').querySelectorAll('option'))option.hidden=Boolean(option.value&&!option.selected&&!option.textContent.toLowerCase().includes(query));
+  }
+  const fields={noteTitle:'title',noteType:'type',noteStatus:'status'};
+  if(el.closest('#note-form')&&fields[el.name])draftPage[fields[el.name]]=el.value;
+  const filters={'nb-query':'query','nb-type':'type','nb-source':'source'};
+  if(filters[el.id]){notebookView[filters[el.id]]=el.value;$('nb-entries').innerHTML=notebookResults();decorateNotes();}
+});
+
+function noteComposer(d){return '<section class="nb-composer"><div class="panel-heading">'+(d.id?'Edit notebook page':'New notebook page')+'</div><form id="note-form"><div class="nb-meta"><label>Page title<input name="noteTitle" class="field" maxlength="160" placeholder="Give this page a title" value="'+esc(d.title||'')+'"></label><label>Entry type<select class="field" name="noteType">'+noteOptions(notebookTypes,d.type)+'</select></label><label>Review status<select class="field" name="noteStatus">'+noteOptions(reviewStates,d.status)+'</select></label></div><details><summary>Related task and primary source</summary><label>Find a record<input type="search" class="field" id="nb-find-link" placeholder="Filter by task or filename"></label><div class="form-grid"><label>Related task<select class="field" name="taskId">'+recordOptions(state.data.tasks,'title').replace('value="'+d.taskId+'"','selected value="'+d.taskId+'"')+'</select></label><label>Primary source<select class="field" name="sourceId">'+recordOptions(state.data.files,'original_name').replace('value="'+d.sourceId+'"','selected value="'+d.sourceId+'"')+'</select></label></div></details>'+
+    '<div data-peer-view="'+esc(d.id?'Editing notebook page '+d.id:'Research notebook')+'">'+participantBadges(nearby.filter(p=>p.view===(d.id?'Editing notebook page '+d.id:'Research notebook')))+'</div>'+d.blocks.map(blockEditor).join('')+'<div class="rf-tools">'+(notebookTypes.slice(1,4).includes(d.type)?['Text','Equation','Code','Table','Quote']:['Text','Quote','Table','Equation','Code']).map(k=>'<button type="button" class="tiny-btn" data-add-block="'+k+'">＋ '+(k==='Quote'?'Quote / Excerpt':k)+'</button>').join('')+
+    '<details><summary>Insert link or citation</summary><label>Insert <select id="inline-record" class="field"><option value="">Mention, task or citation…</option>'+[['user',state.data.members,'name'],['task',state.data.tasks,'title'],['cite',state.data.files,'original_name']].map(([k,rows,field])=>'<optgroup label="'+k+'">'+rows.map(r=>'<option value="'+k+':'+r.id+'">'+esc(r[field])+'</option>').join('')+'</optgroup>').join('')+'</select></label></details></div>'+
+    '<p class="small-text muted">Type /code, /math or /table at the start of a text block. Use @, #link or [[cite]] to choose a workspace record.</p><div class="file-drop" id="note-drop"><label>Attach a source or dataset <input type="file" multiple id="note-attachment"></label></div><div aria-live="polite" id="note-upload-status"></div><button type="submit" class="button solid">Save notebook page</button> <button type="button" class="tiny-btn" id="reset-draft">Discard draft</button></form></section>';}
 let focusedBlock=0;
 document.addEventListener('focusin',e=>{if(e.target.dataset.block!==undefined)focusedBlock=Number(e.target.dataset.block);});
 function addBlock(type){
+  draftPage.dirty=true;
   const block={type,value:type==='Table'?'| Dimension | Observation |\n|  |  |':''};
   draftPage.blocks.push(block);focusedBlock=draftPage.blocks.length-1;render();document.querySelector('[data-block="'+focusedBlock+'"]')?.focus();
 }
 function insertWidget(token){
-  let b=draftPage.blocks[focusedBlock];if(!b||b.type!=='Text'){draftPage.blocks.push({type:'Text',value:''});focusedBlock=draftPage.blocks.length-1;b=draftPage.blocks[focusedBlock];}
+  draftPage.dirty=true;
+  let b=draftPage.blocks[focusedBlock];if(!b||!['Text','Quote'].includes(b.type)){draftPage.blocks.push({type:'Text',value:''});focusedBlock=draftPage.blocks.length-1;b=draftPage.blocks[focusedBlock];}
   b.value=b.value.replace(/(?:@|#link|\[\[cite\]\])$/,'')+' [['+token+']] ';render();document.querySelector('[data-block="'+focusedBlock+'"]')?.focus();
 }
 document.addEventListener('input',e=>{
@@ -1235,23 +1342,24 @@ document.addEventListener('input',e=>{
   }
   if(el.dataset.block===undefined)return;
   const b=draftPage.blocks[Number(el.dataset.block)];b.value=el.value;
-  if(b.type!=='Text')return;
-  const type={'/math':'Equation','/code':'Code','/table':'Table'}[el.value.trim()];
+  if(!['Text','Quote'].includes(b.type))return;
+  const type={'/math':'Equation','/code':'Code','/table':'Table','/quote':'Quote'}[el.value.trim()];
   if(type){b.type=type;b.value=type==='Table'?'| Field | Value |\n|  |  |':'';render();document.querySelector('[data-block="'+focusedBlock+'"]')?.focus();}
-  else if(/(?:@|#link|\[\[cite\]\])$/.test(b.value))$('inline-record').focus();
+  else if(/(?:@|#link|\[\[cite\]\])$/.test(b.value)){const selector=$('inline-record');selector.closest('details').open=true;selector.focus();}
 });
 document.addEventListener('click',e=>{
   const el=e.target.closest('button');if(!el)return;
   if(el.dataset.addBlock)addBlock(el.dataset.addBlock);
-  if(el.dataset.removeBlock!==undefined){draftPage.blocks.splice(Number(el.dataset.removeBlock),1);if(!draftPage.blocks.length)draftPage.blocks=newDraft().blocks;render();}
+  if(el.dataset.removeBlock!==undefined){draftPage.dirty=true;draftPage.blocks.splice(Number(el.dataset.removeBlock),1);if(!draftPage.blocks.length)draftPage.blocks=newDraft().blocks;render();}
   if(el.dataset.gridRow!==undefined||el.dataset.gridCol!==undefined){
+    draftPage.dirty=true;
     const isRow=el.dataset.gridRow!==undefined,b=draftPage.blocks[Number(isRow?el.dataset.gridRow:el.dataset.gridCol)],rows=tableRows(b.value);
     if(isRow)rows.push(Array(rows[0].length).fill(''));else rows.forEach(row=>row.push(''));
     b.value=rows.map(row=>'|'+row.join('|')+'|').join('\n');render();
   }
-  if(el.id==='reset-draft'){draftPage=newDraft();render();connectLive();}
-  if(el.dataset.editNote){const n=state.data.notes.find(n=>n.id===Number(el.dataset.editNote));draftPage={id:n.id,revision:n.revision,sourceId:n.source_id||'',taskId:n.task_id||'',blocks:parseBlocks(n.body)};render();$('note-form').scrollIntoView();connectLive();}
-  if(el.dataset.noteAi){const n=state.data.notes.find(n=>n.id===Number(el.dataset.noteAi));handleAgent('Propose validation or follow-up tasks from notebook page '+n.id+': '+n.body.slice(0,2200));}
+  if(el.id==='reset-draft'){if((draftPage.title||draftPage.blocks.some(b=>b.value))&&!confirm('Discard this draft?'))return;notebookView.open=true;draftPage=newDraft();render();connectLive();}
+  if(el.dataset.editNote){if(draftPage.dirty&&!confirm('Replace your unsaved draft with this entry?'))return;const n=state.data.notes.find(n=>n.id===Number(el.dataset.editNote));const meta=unpackNote(n.body);notebookView.open=true;draftPage={title:meta.title,type:meta.type,status:meta.status,id:n.id,revision:n.revision,sourceId:n.source_id||'',taskId:n.task_id||'',blocks:parseBlocks(meta.body)};render();$('note-form').scrollIntoView();connectLive();}
+  if(el.dataset.noteAi){const n=state.data.notes.find(n=>n.id===Number(el.dataset.noteAi));handleAgent('Propose validation or follow-up tasks from notebook page '+n.id+': '+unpackNote(n.body).body.slice(0,2200));}
 });
 async function attachToNote(files){
   const draft=draftPage,workspace=state.workspace.id,failures=[];
@@ -1261,12 +1369,13 @@ async function attachToNote(files){
       if(f.size>15*1024*1024)throw Error('exceeds 15 MiB');
       const form=new FormData();form.append('file',f);
       const r=await api('/files',{method:'POST',body:form,form:true});
-      draft.blocks.push({type:'Text',value:'[[file:'+r.id+']]'});
+      draft.dirty=true;draft.blocks.push({type:'Text',value:'[[file:'+r.id+']]'});
     }catch(e){failures.push(f.name+' — '+e.message);}
   }
   await reload();if($('note-upload-status'))$('note-upload-status').textContent=failures.join(' · ')||'Attachments added to this draft.';
 }
 document.addEventListener('change',e=>{
+  if(e.target.name==='noteType'){draftPage.type=e.target.value;render();document.querySelector('[name=noteType]')?.focus();}
   if(e.target.id==='citation-style'){citationStyle=e.target.value;render();}
   if(e.target.id==='inline-record'&&e.target.value)insertWidget(e.target.value);
   if(e.target.id==='note-attachment')attachToNote(e.target.files);
@@ -1569,10 +1678,11 @@ document.addEventListener('submit', async e => {
     }
     if (form.id === 'task-form') await createTask(form);
     if (form.id === 'note-form') {
-      const body=serializeBlocks(draftPage.blocks);
+      const body=packNote(draftPage);
+      if(body.length>10000)throw Error('This page exceeds the 10,000-character storage limit. Shorten the text or split it into two pages.');
       const id=draftPage.id;
       await api(id?'/notes/'+id:'/notes',{method:id?'PATCH':'POST',body:{body,revision:draftPage.revision,sourceId:Number(form.elements.sourceId.value)||null,taskId:Number(form.elements.taskId.value)||null}});
-      draftPage=newDraft();
+      draftPage=newDraft();notebookView.open=false;
       toast('Research note saved');
       await reload();
     }
@@ -1637,7 +1747,7 @@ document.addEventListener('click', async e => {
       $('file-summary')?.scrollIntoView({block:'start'});
     } else {
       goto('notes');
-      $('note-' + id)?.focus();
+      Object.assign(notebookView,{query:'',type:'',source:''});notebookView.expanded.add(id);render();$('note-' + id)?.focus();
     }
     return;
   }
@@ -2008,7 +2118,7 @@ function connectLive(){
     activeWorkspace=w; resetBoardFilters();dependencyStart=null;selectedTasks.clear(); undoStack=[];redoStack=[];state.messages=[];state.pendingActions=[];
   }
   const task=$('task-dialog').open && taskById($('task-form').elements.id.value);
-  const view=task?'Editing '+task.title:state.page==='notes'&&draftPage?.id?'Editing notebook page '+draftPage.id:({tasks:'Task board',notes:'Research notebook',files:'Research library',analysis:'Data analysis',activity:'Activity timeline',agent:'AI agent',overview:'Overview',team:'Team'}[state.page]);
+  const view=task?'Editing '+task.title:state.page==='notes'&&notebookView.open&&draftPage?.id?'Editing notebook page '+draftPage.id:({tasks:'Task board',notes:'Research notebook',files:'Research library',analysis:'Data analysis',activity:'Activity timeline',agent:'AI agent',overview:'Overview',team:'Team'}[state.page]);
   const key=w+'|'+view;
   if(key===liveKey){showPresence(nearby);return;}
   closeLive();liveKey=key;
@@ -3064,7 +3174,7 @@ document.addEventListener('change',e=>{if(e.target.id==='since-visit'){sinceVisi
 document.addEventListener('click',e=>{
   const action=e.target.closest('[data-overview-action]')?.dataset.overviewAction;if(!action)return;
   if(action==='source'){goto('files');$('drop-zone')?.scrollIntoView();$('browse-files')?.focus();return;}
-  if(action==='note'){goto('notes');$('reset-draft')?.click();$('note-form')?.querySelector('textarea')?.focus();return;}
+  if(action==='note'){goto('notes');notebookView.open=true;render();$('note-form')?.querySelector('textarea')?.focus();return;}
   const t=state.data.tasks.filter(t=>t.status!=='Done'&&t.assignee_id===state.user.id).sort((a,b)=>(a.due_date||'9999').localeCompare(b.due_date||'9999'))[0];
   const msg=action==='summary'?'Summarise workspace activity since '+(visitCutoffs.get(personalKey('visit'))||'the earliest recorded update'):t?'Show sources linked to task '+t.id+' '+t.title:'Show outstanding workspace tasks and their linked sources';
   goto('agent');handleAgent(msg);
