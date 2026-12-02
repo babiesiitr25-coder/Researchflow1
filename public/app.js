@@ -2534,7 +2534,7 @@ const labMean = a => a.reduce((s,x)=>s+x,0)/a.length;
 const labSum = a => a.reduce((s,x)=>s+x,0);
 const labCsv = rows => rows.map(row=>row.map(v=>'"'+String(v??'').replaceAll('"','""')+'"').join(',')).join('\n');
 function labDefault(){
-  return {csv:'Load (kN),Measured (mm),Predicted (mm)\n10,0.72,0.68\n20,1.46,1.38\n30,2.04,2.12\n40,2.93,2.81\n50,3.35,3.51\n60,4.28,4.21',name:'Load–displacement study',source:'Example dataset',sourceId:0,
+  return {formulaCSV:'',csv:'Load (kN),Measured (mm),Predicted (mm)\n10,0.72,0.68\n20,1.46,1.38\n30,2.04,2.12\n40,2.93,2.81\n50,3.35,3.51\n60,4.28,4.21',name:'Load–displacement study',source:'Example dataset',sourceId:0,
     mode:labModes[0],method:'Linear',type:'Scatter',x:0,y:1,more:[],group:-1,word:-1,category:0,frequency:'Counts',title:'Load–displacement response',xlabel:'',ylabel:'',font:'Arial',size:11,width:170,height:105,xmin:'',xmax:'',ymin:'',ymax:'',xtick:'',ytick:'',logx:false,logy:false,grid:true,gray:false,fit:true,error:'95% CI',styles:{},types:{},units:{},caption:'',versionNote:'',groupA:'',groupB:''};
 }
 function analysisDraft(){
@@ -2932,9 +2932,114 @@ function sheetLetter(index){
   for(let n=index+1;n>0;n=Math.floor((n-1)/26))name=String.fromCharCode(65+(n-1)%26)+name;
   return name;
 }
+const sheetOps=[
+  ['+','Add'],['-','Subtract'],['*','Multiply'],['/','Divide'],['^','Power'],
+  ['SUM','Sum'],['AVERAGE','Average'],['MIN','Minimum'],['MAX','Maximum'],['COUNT','Count'],['STDEV.S','Sample standard deviation']
+];
+function sheetAddress(ref){
+  const match=/^([A-Z]+)([1-9]\d*)$/i.exec(ref);
+  if(!match)throw Error('Invalid cell address '+ref);
+  const c=[...match[1].toUpperCase()].reduce((v,x)=>v*26+x.charCodeAt(0)-64,0)-1;
+  return [+match[2]-1,c];
+}
+function sheetCalculate(cells){
+  const cache=new Map(),active=new Set();
+  let work=0;
+  function value(r,c){
+    if(!cells[r]||c<0||c>=cells[r].length)throw Error('Reference outside the sheet');
+    const raw=cells[r][c];
+    if(!r||!raw.trimStart().startsWith('='))return raw;
+    const addr=sheetLetter(c)+(r+1);
+    if(cache.has(addr))return cache.get(addr);
+    if(active.has(addr))throw Error('Circular reference to '+addr);
+    active.add(addr);
+    try{
+      const result=formula(raw.trimStart().slice(1));
+      if(!Number.isFinite(result))throw Error('Result is not a finite number');
+      cache.set(addr,result);return result;
+    }catch(error){
+      if(!error.sheetAddress){error.message=addr+' — '+error.message;error.sheetAddress=addr;}
+      throw error;
+    }finally{active.delete(addr);}
+  }
+  function numeric(v){
+    if(!Number.isFinite(Number(v)))throw Error('Expected a numeric cell');
+    return Number(v);
+  }
+  function formula(text){
+    const scan=/\s*(\d*\.?\d+(?:[eE][+-]?\d+)?|[A-Za-z]+(?:\.[A-Za-z]+)?\d*|[+*/^(),:\-])/y;
+    let at=0,t='';
+    function next(){
+      if(++work>5000000)throw Error('Calculation is too large');
+      while(at<text.length&&/\s/.test(text[at]))at++;
+      if(at===text.length){t='';return;}
+      scan.lastIndex=at;const m=scan.exec(text);if(!m)throw Error('Unexpected symbol near '+text.slice(at,at+10));
+      at=scan.lastIndex;t=m[1].toUpperCase();
+    }
+    function take(token){if(t!==token)return false;next();return true;}
+    function need(token){if(!take(token))throw Error('Expected '+token);}
+    function expr(){
+      let v=term();while(t==='+'||t==='-'){const op=t;next();const n=term();v=op==='+'?v+n:v-n;}return v;
+    }
+    function term(){
+      let v=signed();while(t==='*'||t==='/'){const op=t;next();const n=signed();if(op==='/'&&n===0)throw Error('Division by zero');v=op==='*'?v*n:v/n;}return v;
+    }
+    function signed(){if(take('-'))return -signed();if(take('+'))return signed();const v=atom();return take('^')?v**signed():v;}
+    function atom(){
+      if(take('(')){const v=expr();need(')');return v;}
+      const token=t;
+      if(/^\d|^\./.test(token)){next();return Number(token);}
+      if(/^[A-Z]+\d+$/.test(token)){next();return numeric(value(...sheetAddress(token)));}
+      if(!sheetOps.some(([k])=>k===token&&k.length>1))throw Error('Expected a number, cell or supported function');
+      next();need('(');
+      const nums=[];
+      do{
+        const range=/^\s*:\s*([A-Za-z]+[1-9]\d*)/.exec(text.slice(at));
+        if(/^[A-Z]+\d+$/.test(t)&&range){
+          const [r,c]=sheetAddress(t),[end,col]=sheetAddress(range[1]);at+=range[0].length;next();
+          if(Math.max(r,end)>=cells.length||Math.max(c,col)>=cells[0].length)throw Error('Range outside the sheet');
+          for(let i=Math.min(r,end);i<=Math.max(r,end);i++)for(let j=Math.min(c,col);j<=Math.max(c,col);j++){
+            if(++work>5000000)throw Error('Calculation is too large');
+            const x=value(i,j);if(String(x).trim()&&Number.isFinite(Number(x)))nums.push(Number(x));
+          }
+        }else nums.push(expr());
+      }while(take(','));
+      need(')');
+      if(token==='COUNT')return nums.length;
+      const sum=nums.reduce((x,y)=>x+y,0);
+      if(token==='SUM')return sum;
+      if(!nums.length)throw Error('Range has no numbers');
+      if(token==='AVERAGE')return sum/nums.length;
+      if(token==='MIN')return nums.reduce((a,b)=>Math.min(a,b));
+      if(token==='MAX')return nums.reduce((a,b)=>Math.max(a,b));
+      if(nums.length<2)throw Error('Sample deviation needs two numbers');
+      const mean=sum/nums.length;return Math.sqrt(nums.reduce((acc,n)=>acc+(n-mean)**2,0)/(nums.length-1));
+    }
+    next();const result=expr();if(t)throw Error('Unexpected '+t);return result;
+  }
+  return cells.map((row,r)=>row.map((_,c)=>String(value(r,c))));
+}
+function sheetMath(v){
+  const columns=v.cells[0].map((name,i)=>'<option value="'+i+'">'+sheetLetter(i)+' · '+esc(name)+'</option>').join('');
+  return '<details class="sheet-math"><summary>Mathematical operations</summary><div class="sheet-bar"><label>Operation<select id="sheet-op">'+sheetOps.map(([key,label])=>'<option value="'+key+'">'+label+'</option>').join('')+'</select></label>'+
+    '<label>First column<select id="sheet-first">'+columns+'</select></label><label id="sheet-second-label">Second column<select id="sheet-second">'+columns+'</select></label>'+
+    '<label>Result column name<input id="sheet-result-name" placeholder="Optional"></label>'+sheetButton('calculate','Add result column')+'</div><p>Arithmetic uses each row. Summary functions use the entire selected column and place one result in row 2. You can also type a formula such as =B2-C2 or =AVERAGE(B2:B7) in a data cell.</p></details>';
+}
+document.addEventListener('change',e=>{
+  if(e.target.id==='sheet-op')$('sheet-second-label').hidden=e.target.value.length>1;
+  if(e.target.matches('[data-cell-row="0"]'))refreshMathColumns(sheetState(analysisDraft()));
+});
+function refreshMathColumns(v){
+  for(const id of ['sheet-first','sheet-second']){
+    const select=$(id);if(!select)continue;
+    const previous=select.value;
+    select.replaceChildren(...v.cells[0].map((name,i)=>new Option(sheetLetter(i)+' · '+name,String(i))));
+    select.value=previous||'0';
+  }
+}
 function sheetState(a){
   let view=sheetViews.get(a);
-  const source=a.pending??a.csv;
+  const source=a.pending??(a.formulaCSV||a.csv);
   if(view&&view.source===source)return view;
   const cells=readDelimited(source);
   if(!cells.length)cells.push(['']);
@@ -2945,9 +3050,10 @@ function sheetState(a){
 }
 function sheetCells(v){
   const last=Math.min(v.width,v.col+sheetPageCols);
+  const a=analysisDraft(), applied=a.formulaCSV&&!('pending' in a)?readDelimited(a.csv):null;
   const rowHTML=r=>'<tr><th scope="row">'+(r+1)+'</th>'+Array.from({length:last-v.col},(_,i)=>{
     const c=i+v.col,ref=sheetLetter(c)+(r+1);
-    return '<td><textarea rows="1" spellcheck="false" data-cell-row="'+r+'" data-cell-col="'+c+'" aria-label="Cell '+ref+'">'+esc(v.cells[r]?.[c]??'')+'</textarea></td>';
+    return '<td><textarea rows="1" spellcheck="false" data-cell-row="'+r+'" data-cell-col="'+c+'" aria-label="Cell '+ref+'">'+esc(v.cells[r]?.[c]??'')+'</textarea>'+(r&&applied&&v.cells[r][c].trimStart().startsWith('=')?'<output aria-label="Calculated value">'+esc(applied[r]?.[c]??'')+'</output>':'')+'</td>';
   }).join('')+'</tr>';
   const end=Math.min(v.cells.length,v.row+1+sheetPageRows);
   return '<div class="sheet-scroll"><table aria-label="Editable analysis data"><thead><tr><th scope="col">#</th>'+
@@ -2962,9 +3068,10 @@ function sheetButton(action,label,disabled=false){
 function sheetEditor(a){
   let v;
   try{v=sheetState(a);}catch{return '<details open><summary>Edit delimited data</summary><textarea class="field" id="lab-csv" aria-label="Delimited dataset">'+esc(a.pending??a.csv)+'</textarea>'+sheetButton('repair','Apply data')+'</details>';}
-  return '<details class="sheet-editor" '+(v.open?'open':'')+'><summary>Edit data</summary><div class="sheet-bar">'+sheetButton('addRow','+ Row')+sheetButton('addCol','+ Column')+sheetButton('apply','Apply changes')+'</div><p>Row 1 contains the column names. Paste a range from a spreadsheet, then apply your changes.</p><div id="sheet-grid">'+(v.open?sheetCells(v):'')+'</div></details>';
+  return '<details class="sheet-editor" '+(v.open?'open':'')+'><summary>Edit data</summary><div class="sheet-bar">'+sheetButton('addRow','+ Row')+sheetButton('addCol','+ Column')+sheetButton('apply','Apply changes')+'</div>'+sheetMath(v)+'<p>Row 1 contains the column names. Paste a range from a spreadsheet, then apply your changes.</p><div id="sheet-grid">'+(v.open?sheetCells(v):'')+'</div></details>';
 }
 function sheetChange(a,v){
+  if(!('pending' in a))document.querySelectorAll('#sheet-grid output').forEach(el=>el.remove());
   const text=labCsv(v.cells);
   v.source=a.pending=text;labDirty(a);
 }
@@ -2973,7 +3080,7 @@ function sheetFocus(v,r,c){
   if(!holder)return;
   v.row=r===0?v.row:Math.floor((r-1)/sheetPageRows)*sheetPageRows;
   v.col=Math.floor(c/sheetPageCols)*sheetPageCols;
-  holder.innerHTML=sheetCells(v);
+  holder.innerHTML=sheetCells(v);refreshMathColumns(v);
   const input=holder.querySelector('[data-cell-row="'+r+'"][data-cell-col="'+c+'"]');
   input?.focus();input?.select();
 }
@@ -3026,14 +3133,28 @@ document.addEventListener('click',e=>{
   const a=analysisDraft(),act=b.dataset.sheetAction;
   try{
     if(act==='apply'||act==='repair'){
-      const text=act==='repair'?$('lab-csv').value:(a.pending??a.csv);
+      const raw=act==='repair'?$('lab-csv').value:(a.pending??(a.formulaCSV||a.csv));
+      if(raw.length>8e6)throw Error('Use a dataset under 8 MB.');
+      const rows=readDelimited(raw),hasFormulas=rows.some((row,i)=>i&&row.some(x=>x.trimStart().startsWith('=')));
+      const text=hasFormulas?labCsv(sheetCalculate(rows)):raw;
       if(text.length>8e6)throw Error('Use a dataset under 8 MB.');
-      const d=analysisRows(text);a.csv=text;delete a.pending;
+      const d=analysisRows(text);a.csv=text;a.formulaCSV=hasFormulas?raw:'';delete a.pending;
       if(a.x>=d.headers.length)a.x=0;
       if(a.y>=d.headers.length)a.y=Math.min(1,d.headers.length-1);
       labDirty(a);render();toast('Data applied to the analysis');return;
     }
     const v=sheetState(a);
+    if(act==='calculate'){
+      const op=$('sheet-op').value,left=sheetLetter(Number($('sheet-first').value)),right=sheetLetter(Number($('sheet-second').value));
+      if((v.width+1)*v.cells.length>1e6)throw Error('Use up to one million cells.');
+      const name=$('sheet-result-name').value.trim()||sheetOps.find(([key])=>key===op)[1];
+      const rows=v.cells.map((row,r)=>[...row,r===0?name:op.length===1?'='+left+(r+1)+op+right+(r+1):r===1?'='+op+'('+left+'2:'+left+v.cells.length+')':'']);
+      const raw=labCsv(rows);if(raw.length>8e6)throw Error('Use a dataset under 8 MB.');
+      const calculated=labCsv(sheetCalculate(rows));analysisRows(calculated);
+      if(calculated.length>8e6)throw Error('Use a dataset under 8 MB.');
+      a.csv=calculated;a.formulaCSV=raw;delete a.pending;v.cells=rows;v.width++;v.source=raw;v.open=true;
+      labDirty(a);render();sheetFocus(v,1,v.width-1);toast('Result column added');return;
+    }
     if(act==='addRow'||act==='addCol'){
       const height=v.cells.length+(act==='addRow'?1:0),width=v.width+(act==='addCol'?1:0);
       if(height>25001||height*width>1e6)throw Error('Use up to 25,000 data rows and one million cells.');
@@ -3057,7 +3178,7 @@ function labRestore(obj){
   if(obj?.format!=='ResearchFlow analysis v2'||typeof obj.settings?.csv!=='string')throw Error('Unrecognised analysis snapshot.');
   const s=obj.settings,d=analysisRows(s.csv),a=labDefault();
   for(const key of Object.keys(a)){
-    if(typeof a[key]==='string'&&typeof s[key]==='string')a[key]=key==='csv'?s[key]:s[key].slice(0,2000);
+    if(typeof a[key]==='string'&&typeof s[key]==='string')a[key]=['formulaCSV','csv'].includes(key)?s[key]:s[key].slice(0,2000);
     if(typeof a[key]==='boolean'&&typeof s[key]==='boolean')a[key]=s[key];
   }
   const idx=(v,def)=>Number.isInteger(+v)&&+v>=0&&+v<d.headers.length?+v:def;
@@ -3089,7 +3210,7 @@ async function labUpload(blob,name){
   const form=new FormData();form.append('file',new File([blob],name,{type:blob.type}));const r=await api('/files',{method:'POST',body:form,form:true});return r.id;
 }
 async function labSave(a){
-  if(a.pending!==undefined&&a.pending!==a.csv)throw Error('Apply your edited data before saving a version.');
+  if(a.pending!==undefined&&a.pending!==(a.formulaCSV||a.csv))throw Error('Apply your edited data before saving a version.');
   const settings={...a};delete settings.pending;
   const stamp=new Date().toISOString().replace(/[:.]/g,'-');
   return labUpload(new Blob([JSON.stringify({format:'ResearchFlow analysis v2',savedAt:stamp,settings})],{type:'text/plain'}),labStem(a.name)+' '+stamp+(a.versionNote?' -- '+labStem(a.versionNote).slice(0,45):'')+'.analysis.txt');
@@ -3226,7 +3347,7 @@ analysisStyle.textContent+=`
 .sheet-scroll th{padding:4px 8px;background:#edf3f1;color:#3f5751;font-weight:600;text-align:center}
 .sheet-scroll thead{position:sticky;top:0;z-index:2}.sheet-scroll tr>th:first-child{position:sticky;left:0;z-index:1}
 .sheet-scroll textarea{display:block;box-sizing:border-box;width:clamp(110px,16vw,200px);height:29px;padding:5px 8px;border:0;border-radius:0;resize:none;font:inherit;color:#192f2a;background:white;white-space:pre}
-.sheet-scroll thead textarea{font-weight:650;background:#eff7f4}.sheet-scroll textarea:focus{outline:2px solid #087966;outline-offset:-2px;background:#f3fcf8}
+.sheet-scroll thead textarea{font-weight:650;background:#eff7f4}.sheet-scroll output{display:block;padding:2px 8px;color:#075849;background:#eef8f4;font-weight:600}.sheet-math label{display:grid;gap:3px}.sheet-math [hidden]{display:none}.sheet-math select,.sheet-math input{max-width:15em;padding:4px}.sheet-scroll textarea:focus{outline:2px solid #087966;outline-offset:-2px;background:#f3fcf8}
 `;
 for(const kind of ['input','change'])document.addEventListener(kind,e=>{
   if(e.target.matches('#lab-csv,[data-lab],[data-style],[data-lab-more],[data-lab-unit],[data-lab-type]'))labDirty(analysisDraft());
