@@ -2534,7 +2534,7 @@ const labMean = a => a.reduce((s,x)=>s+x,0)/a.length;
 const labSum = a => a.reduce((s,x)=>s+x,0);
 const labCsv = rows => rows.map(row=>row.map(v=>'"'+String(v??'').replaceAll('"','""')+'"').join(',')).join('\n');
 function labDefault(){
-  return {formulaCSV:'',csv:'Load (kN),Measured (mm),Predicted (mm)\n10,0.72,0.68\n20,1.46,1.38\n30,2.04,2.12\n40,2.93,2.81\n50,3.35,3.51\n60,4.28,4.21',name:'Load–displacement study',source:'Example dataset',sourceId:0,
+  return {sheetSummaryList:'[]',formulaCSV:'',csv:'Load (kN),Measured (mm),Predicted (mm)\n10,0.72,0.68\n20,1.46,1.38\n30,2.04,2.12\n40,2.93,2.81\n50,3.35,3.51\n60,4.28,4.21',name:'Load–displacement study',source:'Example dataset',sourceId:0,
     mode:labModes[0],method:'Linear',type:'Scatter',x:0,y:1,more:[],group:-1,word:-1,category:0,frequency:'Counts',title:'Load–displacement response',xlabel:'',ylabel:'',font:'Arial',size:11,width:170,height:105,xmin:'',xmax:'',ymin:'',ymax:'',xtick:'',ytick:'',logx:false,logy:false,grid:true,gray:false,fit:true,error:'95% CI',styles:{},types:{},units:{},caption:'',versionNote:'',groupA:'',groupB:''};
 }
 function analysisDraft(){
@@ -2936,6 +2936,55 @@ const sheetOps=[
   ['+','Add'],['-','Subtract'],['*','Multiply'],['/','Divide'],['^','Power'],
   ['SUM','Sum'],['AVERAGE','Average'],['MIN','Minimum'],['MAX','Maximum'],['COUNT','Count'],['STDEV.S','Sample standard deviation']
 ];
+const sheetUnary={SQRT:['Square root',Math.sqrt],ABS:['Absolute value',Math.abs],LN:['Natural logarithm',Math.log],LOG10:['Base-10 logarithm',Math.log10],EXP:['Exponential',Math.exp],SIN:['Sine (radians)',Math.sin],COS:['Cosine (radians)',Math.cos]};
+const sheetExtra=[['MEDIAN','Median'],['VAR.S','Sample variance'],['RMS','Root mean square']];
+const sheetPairs=[['RMSE','Root mean square error'],['MAE','Mean absolute error'],['CORREL','Pearson correlation'],['SLOPE','Regression slope (Y on X)']];
+const rowOp=op=>op.length===1||Object.hasOwn(sheetUnary,op);
+const pairOp=op=>op.length===1||sheetPairs.some(([k])=>k===op);
+function sheetStatistic(op,nums){
+  if(op==='COUNT')return nums.length;
+  const sum=nums.reduce((a,b)=>a+b,0);
+  if(op==='SUM')return sum;
+  if(!nums.length)throw Error('No numeric observations');
+  if(op==='AVERAGE')return sum/nums.length;
+  if(op==='MIN')return nums.reduce((a,b)=>Math.min(a,b));
+  if(op==='MAX')return nums.reduce((a,b)=>Math.max(a,b));
+  if(op==='MEDIAN'){const sorted=nums.slice().sort((a,b)=>a-b),mid=Math.floor(sorted.length/2);return sorted.length%2?sorted[mid]:(sorted[mid-1]+sorted[mid])/2;}
+  if(op==='RMS')return Math.sqrt(nums.reduce((a,n)=>a+n*n,0)/nums.length);
+  if(nums.length<2)throw Error('At least two numeric observations required');
+  const mean=sum/nums.length,variance=nums.reduce((a,n)=>a+(n-mean)**2,0)/(nums.length-1);
+  return op==='VAR.S'?variance:Math.sqrt(variance);
+}
+function sheetSummaryValue(spec,rows){
+  const paired=pairOp(spec.op),xs=[],ys=[];
+  for(const row of rows.slice(1)){
+    const x=labNum(row[spec.left]),y=labNum(row[spec.right]);
+    if(Number.isFinite(x)&&(!paired||Number.isFinite(y))){xs.push(x);if(paired)ys.push(y);}
+  }
+  if(!paired)return sheetStatistic(spec.op,xs);
+  if(!xs.length)throw Error('No matched numeric observations');
+  if(spec.op==='MAE')return xs.reduce((s,x,i)=>s+Math.abs(ys[i]-x),0)/xs.length;
+  if(spec.op==='RMSE')return Math.sqrt(xs.reduce((s,x,i)=>s+(ys[i]-x)**2,0)/xs.length);
+  const mx=labMean(xs),my=labMean(ys);let xx=0,yy=0,xy=0;
+  xs.forEach((x,i)=>{const dx=x-mx,dy=ys[i]-my;xx+=dx*dx;yy+=dy*dy;xy+=dx*dy;});
+  if(!xx||(spec.op==='CORREL'&&!yy))throw Error('Requires variation in the selected columns');
+  return spec.op==='SLOPE'?xy/xx:xy/Math.sqrt(xx*yy);
+}
+function sheetSummaries(a){
+  try{const list=JSON.parse(a.sheetSummaryList||'[]');return Array.isArray(list)?list:[];}catch{return [];}
+}
+function sheetFooter(a,span){
+  const list=sheetSummaries(a);if(!list.length)return '';
+  const rows=readDelimited(a.csv);
+  return '<tfoot>'+list.map((spec,i)=>{
+    let value;try{const n=sheetSummaryValue(spec,rows);value=Number.isFinite(n)?labFmt(n):'Outside numeric range';}catch(e){value=e.message;}
+    return '<tr><th scope="row">Σ</th><td colspan="'+span+'"><strong>'+esc(spec.name)+'</strong> <output>'+esc(value)+'</output> <small>'+esc([rows[0][spec.left],...(pairOp(spec.op)?[rows[0][spec.right]]:[])].join(' · '))+'</small> <button type="button" data-sheet-remove="'+i+'" aria-label="Remove '+esc(spec.name)+' summary">×</button></td></tr>';
+  }).join('')+'</tfoot>';
+}
+document.addEventListener('click',e=>{
+  const button=e.target.closest('[data-sheet-remove]');if(!button)return;
+  const a=analysisDraft(),list=sheetSummaries(a);list.splice(Number(button.dataset.sheetRemove),1);a.sheetSummaryList=JSON.stringify(list);labDirty(a);render();
+});
 function sheetAddress(ref){
   const match=/^([A-Z]+)([1-9]\d*)$/i.exec(ref);
   if(!match)throw Error('Invalid cell address '+ref);
@@ -2989,8 +3038,9 @@ function sheetCalculate(cells){
       if(take('(')){const v=expr();need(')');return v;}
       const token=t;
       if(/^\d|^\./.test(token)){next();return Number(token);}
-      if(/^[A-Z]+\d+$/.test(token)){next();return numeric(value(...sheetAddress(token)));}
-      if(!sheetOps.some(([k])=>k===token&&k.length>1))throw Error('Expected a number, cell or supported function');
+      if(/^[A-Z]+\d+$/.test(token)&&!(Object.hasOwn(sheetUnary,token)&&/^\s*\(/.test(text.slice(at)))){next();return numeric(value(...sheetAddress(token)));}
+      if(Object.hasOwn(sheetUnary,token)){next();need('(');const n=expr();need(')');const y=sheetUnary[token][1](n);if(!Number.isFinite(y))throw Error('Invalid input for '+token);return y;}
+      if(![...sheetExtra,...sheetOps].some(([k])=>k===token&&k.length>1))throw Error('Expected a number, cell or supported function');
       next();need('(');
       const nums=[];
       do{
@@ -3005,28 +3055,27 @@ function sheetCalculate(cells){
         }else nums.push(expr());
       }while(take(','));
       need(')');
-      if(token==='COUNT')return nums.length;
-      const sum=nums.reduce((x,y)=>x+y,0);
-      if(token==='SUM')return sum;
-      if(!nums.length)throw Error('Range has no numbers');
-      if(token==='AVERAGE')return sum/nums.length;
-      if(token==='MIN')return nums.reduce((a,b)=>Math.min(a,b));
-      if(token==='MAX')return nums.reduce((a,b)=>Math.max(a,b));
-      if(nums.length<2)throw Error('Sample deviation needs two numbers');
-      const mean=sum/nums.length;return Math.sqrt(nums.reduce((acc,n)=>acc+(n-mean)**2,0)/(nums.length-1));
+      return sheetStatistic(token,nums);
     }
     next();const result=expr();if(t)throw Error('Unexpected '+t);return result;
   }
   return cells.map((row,r)=>row.map((_,c)=>String(value(r,c))));
 }
 function sheetMath(v){
-  const columns=v.cells[0].map((name,i)=>'<option value="'+i+'">'+sheetLetter(i)+' · '+esc(name)+'</option>').join('');
-  return '<details class="sheet-math"><summary>Mathematical operations</summary><div class="sheet-bar"><label>Operation<select id="sheet-op">'+sheetOps.map(([key,label])=>'<option value="'+key+'">'+label+'</option>').join('')+'</select></label>'+
-    '<label>First column<select id="sheet-first">'+columns+'</select></label><label id="sheet-second-label">Second column<select id="sheet-second">'+columns+'</select></label>'+
-    '<label>Result column name<input id="sheet-result-name" placeholder="Optional"></label>'+sheetButton('calculate','Add result column')+'</div><p>Arithmetic uses each row. Summary functions use the entire selected column and place one result in row 2. You can also type a formula such as =B2-C2 or =AVERAGE(B2:B7) in a data cell.</p></details>';
+  const options=(label,items)=>'<optgroup label="'+label+'">'+items.map(([k,name])=>'<option value="'+k+'">'+name+'</option>').join('')+'</optgroup>';
+  const columns=(selected)=>v.cells[0].map((name,i)=>'<option value="'+i+'" '+(i===selected?'selected':'')+'>'+sheetLetter(i)+' · '+esc(name)+'</option>').join('');
+  return '<section class="sheet-math"><h3>Mathematical operations</h3><div class="sheet-bar"><label>Operation<select id="sheet-op">'+
+    options('Column summaries',[sheetOps.find(([k])=>k==='AVERAGE'),...sheetOps.filter(([k])=>k.length>1&&k!=='AVERAGE'),...sheetExtra])+options('Compare two columns',sheetPairs)+options('Calculate each row',[...sheetOps.filter(([k])=>k.length===1),...Object.entries(sheetUnary).map(([k,[name]])=>[k,name])])+
+    '</select></label><label><span id="sheet-first-label">Column</span><select id="sheet-first">'+columns(0)+'</select></label><label id="sheet-second-label" hidden><span>Second column (Y)</span><select id="sheet-second">'+columns(1)+'</select></label><label>Result name<input id="sheet-result-name" placeholder="Optional"></label>'+sheetButton('calculate','Add summary row')+'</div><p id="sheet-help">The result appears below the observations. Apply changes to update it after editing data.</p></section>';
 }
 document.addEventListener('change',e=>{
-  if(e.target.id==='sheet-op')$('sheet-second-label').hidden=e.target.value.length>1;
+  if(e.target.id==='sheet-op'){
+    const op=e.target.value;
+    $('sheet-second-label').hidden=!pairOp(op);
+    $('sheet-first-label').textContent=pairOp(op)?'First column (X)':'Column';
+    document.querySelector('[data-sheet-action="calculate"]').textContent=rowOp(op)?'Add result column':'Add summary row';
+    $('sheet-help').textContent=rowOp(op)?'Creates a calculated column with one result per observation.':pairOp(op)?'Uses rows with two numeric values and puts the result below the observations.':'Uses numeric values in this column and puts the result below the observations.';
+  }
   if(e.target.matches('[data-cell-row="0"]'))refreshMathColumns(sheetState(analysisDraft()));
 });
 function refreshMathColumns(v){
@@ -3058,7 +3107,7 @@ function sheetCells(v){
   const end=Math.min(v.cells.length,v.row+1+sheetPageRows);
   return '<div class="sheet-scroll"><table aria-label="Editable analysis data"><thead><tr><th scope="col">#</th>'+
     Array.from({length:last-v.col},(_,i)=>'<th scope="col">'+sheetLetter(i+v.col)+'</th>').join('')+'</tr>'+rowHTML(0)+'</thead><tbody>'+
-    Array.from({length:end-v.row-1},(_,i)=>rowHTML(v.row+i+1)).join('')+'</tbody></table></div>'+
+    Array.from({length:end-v.row-1},(_,i)=>rowHTML(v.row+i+1)).join('')+'</tbody>'+sheetFooter(a,last-v.col)+'</table></div>'+
     '<div class="sheet-paging">'+sheetButton('prevRows','Previous rows',!v.row)+'<span>Rows '+(end>1?v.row+2:1)+'–'+end+' of '+v.cells.length+'</span>'+sheetButton('nextRows','Next rows',end>=v.cells.length)+
     (v.width>sheetPageCols?sheetButton('prevCols','Previous columns',!v.col)+sheetButton('nextCols','Next columns',last>=v.width):'')+'</div>';
 }
@@ -3068,7 +3117,7 @@ function sheetButton(action,label,disabled=false){
 function sheetEditor(a){
   let v;
   try{v=sheetState(a);}catch{return '<details open><summary>Edit delimited data</summary><textarea class="field" id="lab-csv" aria-label="Delimited dataset">'+esc(a.pending??a.csv)+'</textarea>'+sheetButton('repair','Apply data')+'</details>';}
-  return '<details class="sheet-editor" '+(v.open?'open':'')+'><summary>Edit data</summary><div class="sheet-bar">'+sheetButton('addRow','+ Row')+sheetButton('addCol','+ Column')+sheetButton('apply','Apply changes')+'</div>'+sheetMath(v)+'<p>Row 1 contains the column names. Paste a range from a spreadsheet, then apply your changes.</p><div id="sheet-grid">'+(v.open?sheetCells(v):'')+'</div></details>';
+  return '<details class="sheet-editor" '+(v.open?'open':'')+'><summary>Edit data</summary><div class="sheet-bar">'+sheetButton('addRow','+ Row')+sheetButton('addCol','+ Column')+sheetButton('apply','Apply changes')+'</div><p>Row 1 contains the column names. Paste a range from a spreadsheet, then apply your changes.</p><div id="sheet-grid">'+(v.open?sheetCells(v):'')+'</div>'+sheetMath(v)+'</details>';
 }
 function sheetChange(a,v){
   if(!('pending' in a))document.querySelectorAll('#sheet-grid output').forEach(el=>el.remove());
@@ -3146,9 +3195,21 @@ document.addEventListener('click',e=>{
     const v=sheetState(a);
     if(act==='calculate'){
       const op=$('sheet-op').value,left=sheetLetter(Number($('sheet-first').value)),right=sheetLetter(Number($('sheet-second').value));
+      const label=[...sheetOps,...sheetExtra,...sheetPairs].find(([k])=>k===op)?.[1]||sheetUnary[op]?.[0];
+      const name=$('sheet-result-name').value.trim()||label;
+      if(!rowOp(op)){
+        const spec={op,name,left:Number($('sheet-first').value),right:Number($('sheet-second').value)};
+        const raw=labCsv(v.cells),calculated=sheetCalculate(v.cells),csv=labCsv(calculated);
+        if(raw.length>8e6||csv.length>8e6)throw Error('Use a dataset under 8 MB.');
+        analysisRows(csv);
+        if(!Number.isFinite(sheetSummaryValue(spec,calculated)))throw Error('Result outside numeric range');
+        const list=sheetSummaries(a);list.push(spec);a.sheetSummaryList=JSON.stringify(list);
+        a.csv=csv;a.formulaCSV=v.cells.some((row,i)=>i&&row.some(x=>x.trimStart().startsWith('=')))?raw:'';delete a.pending;
+        v.source=a.formulaCSV||a.csv;v.open=true;labDirty(a);render();
+        document.querySelector('.sheet-scroll tfoot tr:last-child')?.scrollIntoView({block:'nearest'});return;
+      }
       if((v.width+1)*v.cells.length>1e6)throw Error('Use up to one million cells.');
-      const name=$('sheet-result-name').value.trim()||sheetOps.find(([key])=>key===op)[1];
-      const rows=v.cells.map((row,r)=>[...row,r===0?name:op.length===1?'='+left+(r+1)+op+right+(r+1):r===1?'='+op+'('+left+'2:'+left+v.cells.length+')':'']);
+      const rows=v.cells.map((row,r)=>[...row,r===0?name:Object.hasOwn(sheetUnary,op)?'='+op+'('+left+(r+1)+')':'='+left+(r+1)+op+right+(r+1)]);
       const raw=labCsv(rows);if(raw.length>8e6)throw Error('Use a dataset under 8 MB.');
       const calculated=labCsv(sheetCalculate(rows));analysisRows(calculated);
       if(calculated.length>8e6)throw Error('Use a dataset under 8 MB.');
@@ -3178,7 +3239,7 @@ function labRestore(obj){
   if(obj?.format!=='ResearchFlow analysis v2'||typeof obj.settings?.csv!=='string')throw Error('Unrecognised analysis snapshot.');
   const s=obj.settings,d=analysisRows(s.csv),a=labDefault();
   for(const key of Object.keys(a)){
-    if(typeof a[key]==='string'&&typeof s[key]==='string')a[key]=['formulaCSV','csv'].includes(key)?s[key]:s[key].slice(0,2000);
+    if(typeof a[key]==='string'&&typeof s[key]==='string')a[key]=['formulaCSV','csv','sheetSummaryList'].includes(key)?s[key]:s[key].slice(0,2000);
     if(typeof a[key]==='boolean'&&typeof s[key]==='boolean')a[key]=s[key];
   }
   const idx=(v,def)=>Number.isInteger(+v)&&+v>=0&&+v<d.headers.length?+v:def;
@@ -3347,7 +3408,7 @@ analysisStyle.textContent+=`
 .sheet-scroll th{padding:4px 8px;background:#edf3f1;color:#3f5751;font-weight:600;text-align:center}
 .sheet-scroll thead{position:sticky;top:0;z-index:2}.sheet-scroll tr>th:first-child{position:sticky;left:0;z-index:1}
 .sheet-scroll textarea{display:block;box-sizing:border-box;width:clamp(110px,16vw,200px);height:29px;padding:5px 8px;border:0;border-radius:0;resize:none;font:inherit;color:#192f2a;background:white;white-space:pre}
-.sheet-scroll thead textarea{font-weight:650;background:#eff7f4}.sheet-scroll output{display:block;padding:2px 8px;color:#075849;background:#eef8f4;font-weight:600}.sheet-math label{display:grid;gap:3px}.sheet-math [hidden]{display:none}.sheet-math select,.sheet-math input{max-width:15em;padding:4px}.sheet-scroll textarea:focus{outline:2px solid #087966;outline-offset:-2px;background:#f3fcf8}
+.sheet-scroll thead textarea{font-weight:650;background:#eff7f4}.sheet-scroll output{display:block;padding:2px 8px;color:#075849;background:#eef8f4;font-weight:600}.sheet-math{border-top:1px solid #c8d9d2;padding:12px 0;margin-top:8px}.sheet-math h3{font-size:.98rem;margin:0}.sheet-scroll tfoot td{background:#eef7f3;padding:6px 10px}.sheet-scroll tfoot output{display:inline;font-weight:700}.sheet-scroll tfoot button{float:right}.sheet-math label{display:grid;gap:3px}.sheet-math [hidden]{display:none}.sheet-math select,.sheet-math input{max-width:15em;padding:4px}.sheet-scroll textarea:focus{outline:2px solid #087966;outline-offset:-2px;background:#f3fcf8}
 `;
 for(const kind of ['input','change'])document.addEventListener(kind,e=>{
   if(e.target.matches('#lab-csv,[data-lab],[data-style],[data-lab-more],[data-lab-unit],[data-lab-type]'))labDirty(analysisDraft());
