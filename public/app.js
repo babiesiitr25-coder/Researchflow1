@@ -1018,25 +1018,25 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Escape')$('lib-suggest')?.replaceChildren();
   if(e.key==='ArrowDown'&&e.target.id==='lib-search'&&$('lib-suggest').querySelector('button')){e.preventDefault();$('lib-suggest').querySelector('button').focus();}
 },true);
-const libraryMenus='.library-workbench details, .lib-bulk details';
+const dismissibleMenus='details.lib-menu, details.lib-filter-menu';
 const menuTimers=new WeakMap();
 document.addEventListener('pointerout',event=>{
   if(event.pointerType!=='mouse')return;
-  const menu=event.target.closest(libraryMenus);
+  const menu=event.target.closest(dismissibleMenus);
   if(!menu?.open||menu.contains(event.relatedTarget))return;
   clearTimeout(menuTimers.get(menu));
   menuTimers.set(menu,setTimeout(()=>{if(!menu.matches(':hover'))menu.open=false;},240));
 });
 document.addEventListener('pointerover',event=>{
-  const menu=event.target.closest(libraryMenus);
+  const menu=event.target.closest(dismissibleMenus);
   if(menu)clearTimeout(menuTimers.get(menu));
 });
 document.addEventListener('pointerdown',event=>{
-  for(const menu of document.querySelectorAll(libraryMenus))if(menu.open&&!menu.contains(event.target))menu.open=false;
+  for(const menu of document.querySelectorAll(dismissibleMenus))if(menu.open&&!menu.contains(event.target))menu.open=false;
 });
 document.addEventListener('keydown',event=>{
   if(event.key!=='Escape')return;
-  for(const menu of document.querySelectorAll(libraryMenus))if(menu.open){
+  for(const menu of document.querySelectorAll(dismissibleMenus))if(menu.open){
     menu.open=false;
     menu.querySelector('summary')?.focus();
   }
