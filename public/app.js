@@ -2497,9 +2497,10 @@ document.head.append(boardStyles);
 const presenceLabel=document.createElement('span');
 presenceLabel.id='presence';presenceLabel.className='rf-presence';
 $('sync-status').before(presenceLabel);
-function analysisRows(text) {
+function readDelimited(text,delimiter) {
   const clean = text.replace(/^\uFEFF/, '').replace(/\r\n?/g,'\n');
-  const delim = clean.split('\n')[0].includes('\t') ? '\t' : ',';
+  const firstLine=clean.split('\n')[0].replace(/"(?:[^"]|"")*"/g,'');
+  const delim=delimiter??(firstLine.includes('\t')?'\t':',');
   const rows = [];
   let row=[], field='', quoted=false;
   for (let i=0; i<clean.length; i++) {
@@ -2507,12 +2508,16 @@ function analysisRows(text) {
     if (c==='"') {
       if (quoted && clean[i+1]==='"') { field+='"'; i++; }
       else quoted=!quoted;
-    } else if (!quoted && c===delim) { row.push(field.trim()); field=''; }
-    else if (!quoted && c==='\n') { row.push(field.trim()); if(row.some(Boolean)) rows.push(row); row=[]; field=''; }
+    } else if (!quoted && c===delim) { row.push(field); field=''; }
+    else if (!quoted && c==='\n') { row.push(field); rows.push(row); row=[]; field=''; }
     else field+=c;
   }
   if(quoted) throw Error('Close the quoted field before applying the data.');
-  row.push(field.trim()); if(row.some(Boolean)) rows.push(row);
+  row.push(field); if(row.length>1||field||clean.endsWith('"'))rows.push(row);
+  return rows;
+}
+function analysisRows(text){
+  const rows=readDelimited(text).map(row=>row.map(s=>s.trim())).filter(row=>row.some(Boolean));
   const headers=rows.shift();
   if(!headers?.length || !rows.length) throw Error('Include column headings and at least one data row.');
   if(rows.some(r=>r.length!==headers.length)) throw Error('Check the number of fields in each row. Quote values containing commas.');
@@ -2842,7 +2847,7 @@ function analysisPage(){
   return pageHeading('RESEARCH METHODS','Data analysis','Prepare a dataset, compare evidence, and save reproducible figures.')+
     '<div id="analysis-lab" class="lab-editor" data-pane="'+(labPanes.get(a)||'Figure')+'"><nav aria-label="Analysis panels" class="lab-tabs">'+['Data','Figure','Results'].map(v=>'<button class="tiny-btn" data-pane-choice="'+v+'">'+v+'</button>').join('')+'</nav><section class="card panel lab-data"><div class="lab-head"><h2>Analysis workspace</h2><span>'+esc(a.source)+' · '+d.rows.length+' rows</span></div><div class="lab-fields">'+input('name','Analysis name')+'<span id="lab-save-status" role="status">'+esc(labStatus.get(a)||'Unsaved changes')+'</span>'+input('versionNote','Version note (optional)')+
     '</div><div class="rf-tools"><button class="tiny-btn" data-start="open">Change dataset</button><button class="tiny-btn" data-start="resume">Open saved version</button>'+(write?button('save','Save version'):'')+button('duplicate','Duplicate analysis')+
-    (a.sourceId?'<button class="tiny-btn" data-preview="'+Number(a.sourceId)+'">View source record</button>':'')+'</div><details><summary>Paste or edit data</summary><textarea id="lab-csv" class="field" rows="6" aria-label="Delimited dataset">'+esc(a.pending??a.csv)+'</textarea>'+button('apply','Apply data')+'</details>'+
+    (a.sourceId?'<button class="tiny-btn" data-preview="'+Number(a.sourceId)+'">View source record</button>':'')+'</div>'+sheetEditor(a)+
     (labWorkbook?.owner===a?'<div class="lab-fields"><label>Excel sheet<select id="lab-sheet" class="field">'+labOptions(labWorkbook.sheets.map((s,i)=>[i,s.name]),labWorkbook.index)+'</select></label><label>Header row<input class="field" id="lab-header" type="number" min="1" value="'+labWorkbook.header+'"></label>'+button('sheet','Use sheet and header')+'</div>':'')+
     '</section><details class="card panel lab-quality"><summary>Data preview and quality checks</summary><div id="lab-quality"></div></details>'+
     '<section class="card panel lab-question"><h2>Research question</h2><div class="lab-fields">'+select('mode','What do you want to find out?',labModes.map((v,i)=>[v,questions[i]]))+
@@ -2920,6 +2925,129 @@ async function labReadExcel(file){
     return labCsv(data.map(r=>Array.from({length:columns},(_,i)=>r[i]??'')));
   }};
 }
+const sheetViews=new WeakMap();
+const sheetPageRows=40,sheetPageCols=12;
+function sheetLetter(index){
+  let name='';
+  for(let n=index+1;n>0;n=Math.floor((n-1)/26))name=String.fromCharCode(65+(n-1)%26)+name;
+  return name;
+}
+function sheetState(a){
+  let view=sheetViews.get(a);
+  const source=a.pending??a.csv;
+  if(view&&view.source===source)return view;
+  const cells=readDelimited(source);
+  if(!cells.length)cells.push(['']);
+  const width=cells.reduce((max,row)=>Math.max(max,row.length),1);
+  for(const row of cells)while(row.length<width)row.push('');
+  view={source,cells,row:0,col:0,width,open:view?.open??false};
+  sheetViews.set(a,view);return view;
+}
+function sheetCells(v){
+  const last=Math.min(v.width,v.col+sheetPageCols);
+  const rowHTML=r=>'<tr><th scope="row">'+(r+1)+'</th>'+Array.from({length:last-v.col},(_,i)=>{
+    const c=i+v.col,ref=sheetLetter(c)+(r+1);
+    return '<td><textarea rows="1" spellcheck="false" data-cell-row="'+r+'" data-cell-col="'+c+'" aria-label="Cell '+ref+'">'+esc(v.cells[r]?.[c]??'')+'</textarea></td>';
+  }).join('')+'</tr>';
+  const end=Math.min(v.cells.length,v.row+1+sheetPageRows);
+  return '<div class="sheet-scroll"><table aria-label="Editable analysis data"><thead><tr><th scope="col">#</th>'+
+    Array.from({length:last-v.col},(_,i)=>'<th scope="col">'+sheetLetter(i+v.col)+'</th>').join('')+'</tr>'+rowHTML(0)+'</thead><tbody>'+
+    Array.from({length:end-v.row-1},(_,i)=>rowHTML(v.row+i+1)).join('')+'</tbody></table></div>'+
+    '<div class="sheet-paging">'+sheetButton('prevRows','Previous rows',!v.row)+'<span>Rows '+(end>1?v.row+2:1)+'–'+end+' of '+v.cells.length+'</span>'+sheetButton('nextRows','Next rows',end>=v.cells.length)+
+    (v.width>sheetPageCols?sheetButton('prevCols','Previous columns',!v.col)+sheetButton('nextCols','Next columns',last>=v.width):'')+'</div>';
+}
+function sheetButton(action,label,disabled=false){
+  return '<button type="button" class="tiny-btn" data-sheet-action="'+action+'" '+(disabled?'disabled':'')+'>'+label+'</button>';
+}
+function sheetEditor(a){
+  let v;
+  try{v=sheetState(a);}catch{return '<details open><summary>Edit delimited data</summary><textarea class="field" id="lab-csv" aria-label="Delimited dataset">'+esc(a.pending??a.csv)+'</textarea>'+sheetButton('repair','Apply data')+'</details>';}
+  return '<details class="sheet-editor" '+(v.open?'open':'')+'><summary>Edit data</summary><div class="sheet-bar">'+sheetButton('addRow','+ Row')+sheetButton('addCol','+ Column')+sheetButton('apply','Apply changes')+'</div><p>Row 1 contains the column names. Paste a range from a spreadsheet, then apply your changes.</p><div id="sheet-grid">'+(v.open?sheetCells(v):'')+'</div></details>';
+}
+function sheetChange(a,v){
+  const text=labCsv(v.cells);
+  v.source=a.pending=text;labDirty(a);
+}
+function sheetFocus(v,r,c){
+  const holder=$('sheet-grid');
+  if(!holder)return;
+  v.row=r===0?v.row:Math.floor((r-1)/sheetPageRows)*sheetPageRows;
+  v.col=Math.floor(c/sheetPageCols)*sheetPageCols;
+  holder.innerHTML=sheetCells(v);
+  const input=holder.querySelector('[data-cell-row="'+r+'"][data-cell-col="'+c+'"]');
+  input?.focus();input?.select();
+}
+document.addEventListener('toggle',e=>{
+  if(!e.target.matches?.('.sheet-editor'))return;
+  const v=sheetState(analysisDraft());v.open=e.target.open;
+  const holder=e.target.querySelector('#sheet-grid');
+  if(v.open&&!holder.children.length)holder.innerHTML=sheetCells(v);
+},true);
+document.addEventListener('input',e=>{
+  if(!e.target.matches('[data-cell-row]'))return;
+  const a=analysisDraft(),v=sheetState(a);
+  v.cells[+e.target.dataset.cellRow][+e.target.dataset.cellCol]=e.target.value;
+  sheetChange(a,v);
+});
+document.addEventListener('paste',e=>{
+  const cell=e.target.closest('[data-cell-row]');if(!cell)return;
+  const text=e.clipboardData.getData('text/plain');if(!/[\t\r\n]/.test(text))return;
+  e.preventDefault();
+  try{
+    const pasted=readDelimited(text,'\t'),r=Number(cell.dataset.cellRow),c=Number(cell.dataset.cellCol);
+    if(!pasted.length)return;
+    const a=analysisDraft(),v=sheetState(a),width=Math.max(v.width,c+pasted.reduce((n,row)=>Math.max(n,row.length),0));
+    const height=Math.max(v.cells.length,r+pasted.length);
+    if(height>25001||height*width>1e6)throw Error('Paste up to 25,000 data rows and one million cells.');
+    while(v.cells.length<height)v.cells.push([]);
+    for(const row of v.cells)while(row.length<width)row.push('');
+    pasted.forEach((row,i)=>row.forEach((value,j)=>{v.cells[r+i][c+j]=value;}));
+    v.width=width;sheetChange(a,v);sheetFocus(v,r,c);
+  }catch(err){toast(err.message,true);}
+});
+document.addEventListener('keydown',e=>{
+  const cell=e.target.closest('[data-cell-row]');if(!cell||e.altKey||e.ctrlKey||e.metaKey)return;
+  const a=analysisDraft(),v=sheetState(a),r=+cell.dataset.cellRow,c=+cell.dataset.cellCol;
+  let nr=r,nc=c;
+  if(e.key==='Tab'){nc+=e.shiftKey?-1:1;if(nc>=v.width){nc=0;nr++;}else if(nc<0){nc=v.width-1;nr--;}}
+  else if(e.key==='Enter')nr+=e.shiftKey?-1:1;
+  else if(e.key==='ArrowDown')nr++;
+  else if(e.key==='ArrowUp')nr--;
+  else if(e.key==='ArrowLeft'&&cell.selectionStart===0&&cell.selectionEnd===0)nc--;
+  else if(e.key==='ArrowRight'&&cell.selectionStart===cell.value.length)nc++;
+  else return;
+  if(nr<0||nr>=v.cells.length||nc<0||nc>=v.width)return;
+  e.preventDefault();
+  const next=$('sheet-grid').querySelector('[data-cell-row="'+nr+'"][data-cell-col="'+nc+'"]');
+  if(next){next.focus();next.select();}else sheetFocus(v,nr,nc);
+});
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-sheet-action]');if(!b)return;
+  const a=analysisDraft(),act=b.dataset.sheetAction;
+  try{
+    if(act==='apply'||act==='repair'){
+      const text=act==='repair'?$('lab-csv').value:(a.pending??a.csv);
+      if(text.length>8e6)throw Error('Use a dataset under 8 MB.');
+      const d=analysisRows(text);a.csv=text;delete a.pending;
+      if(a.x>=d.headers.length)a.x=0;
+      if(a.y>=d.headers.length)a.y=Math.min(1,d.headers.length-1);
+      labDirty(a);render();toast('Data applied to the analysis');return;
+    }
+    const v=sheetState(a);
+    if(act==='addRow'||act==='addCol'){
+      const height=v.cells.length+(act==='addRow'?1:0),width=v.width+(act==='addCol'?1:0);
+      if(height>25001||height*width>1e6)throw Error('Use up to 25,000 data rows and one million cells.');
+      if(act==='addRow')v.cells.push(Array(v.width).fill(''));
+      else{v.width=width;for(const row of v.cells)row.push('');v.cells[0][width-1]='Column '+sheetLetter(width-1);}
+      sheetChange(a,v);sheetFocus(v,act==='addRow'?height-1:0,act==='addRow'?v.col:width-1);return;
+    }
+    if(act==='prevRows')v.row-=sheetPageRows;
+    if(act==='nextRows')v.row+=sheetPageRows;
+    if(act==='prevCols')v.col-=sheetPageCols;
+    if(act==='nextCols')v.col+=sheetPageCols;
+    $('sheet-grid').innerHTML=sheetCells(v);
+  }catch(err){toast(err.message,true);}
+});
 function labLoadData(text,name,sourceId=0){
   if(text.length>8e6)throw Error('Select a dataset under 8 MB.');
   const d=analysisRows(text),a=analysisDraft();Object.assign(a,labDefault(),{csv:text,name,source:name,sourceId,title:name,y:Math.min(1,d.headers.length-1)});
@@ -3089,6 +3217,17 @@ analysisStyle.textContent+=`
 .lab-data{grid-area:data}.lab-quality{grid-area:quality}.lab-question{grid-area:question}.lab-chart{grid-area:chart}.lab-settings{grid-area:settings}.lab-output{grid-area:output}.lab-notebook{grid-area:note}.lab-tabs{display:none}
 #lab-plot [data-axis-edit],#lab-plot [data-legend-edit]{cursor:text}#lab-plot text:focus{outline:2px solid #167478}
 @media(max-width:850px){#analysis-lab.lab-editor{display:flex;flex-direction:column;align-items:stretch}.lab-editor .lab-tabs{display:flex;gap:6px;position:sticky;top:0;background:white;padding:8px;z-index:2}.lab-tabs [aria-pressed=true]{background:#244d47;color:white}.lab-editor[data-pane]>.card{display:none}.lab-editor[data-pane=Data]>.lab-data,.lab-editor[data-pane=Data]>.lab-quality,.lab-editor[data-pane=Figure]>.lab-question,.lab-editor[data-pane=Figure]>.lab-chart,.lab-editor[data-pane=Figure]>.lab-settings,.lab-editor[data-pane=Results]>.lab-output,.lab-editor[data-pane=Results]>.lab-notebook{display:block}}`;
+analysisStyle.textContent+=`
+#analysis-lab .lab-data{min-width:0}.sheet-editor{margin-top:16px}
+.sheet-editor p,.sheet-paging{font-size:.82rem;color:#49615a}.sheet-bar,.sheet-paging{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0}
+.sheet-scroll{overflow:auto;max-height:350px;border:1px solid #b9c9c5;border-radius:5px}
+.sheet-scroll table{border-collapse:separate;border-spacing:0;width:max-content;min-width:100%;font:13px/1.35 "Segoe UI",sans-serif}
+.sheet-scroll th,.sheet-scroll td{padding:0;border:0;border-bottom:1px solid #d2dedb;border-right:1px solid #d2dedb}
+.sheet-scroll th{padding:4px 8px;background:#edf3f1;color:#3f5751;font-weight:600;text-align:center}
+.sheet-scroll thead{position:sticky;top:0;z-index:2}.sheet-scroll tr>th:first-child{position:sticky;left:0;z-index:1}
+.sheet-scroll textarea{display:block;box-sizing:border-box;width:clamp(110px,16vw,200px);height:29px;padding:5px 8px;border:0;border-radius:0;resize:none;font:inherit;color:#192f2a;background:white;white-space:pre}
+.sheet-scroll thead textarea{font-weight:650;background:#eff7f4}.sheet-scroll textarea:focus{outline:2px solid #087966;outline-offset:-2px;background:#f3fcf8}
+`;
 for(const kind of ['input','change'])document.addEventListener(kind,e=>{
   if(e.target.matches('#lab-csv,[data-lab],[data-style],[data-lab-more],[data-lab-unit],[data-lab-type]'))labDirty(analysisDraft());
 });
