@@ -27,3 +27,29 @@
 .deadline-cluster { background: #ede9fe; color: #6d28d9; border: 1px solid #ddd6fe; border-radius: 10px; font-size: 10px; font-weight: 600; padding: 2px 6px; margin-left: 6px; display: inline-block; }
 .col-add-task-btn { width: 100%; margin-top: 8px; padding: 6px; border: 1px dashed var(--line); background: transparent; color: var(--muted); border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer; text-align: center; }
 .col-add-task-btn:hover { border-color: var(--teal); color: var(--teal); background: var(--teal-bg); }
+
+/* Keep reporting controls visible while optional research tools stay folded. */
+#task-dialog{width:min(690px,calc(100vw - 24px));max-height:90dvh;border:1px solid #d3dfdf;border-radius:16px}
+#task-dialog .dialog-inner{padding:clamp(16px,3vw,28px);display:grid;gap:15px}
+#task-dialog .dialog-top{margin:0;border-bottom:1px solid #dbe4e4;padding-bottom:14px}
+#task-dialog .dialog-top h2{font-size:1.45rem;letter-spacing:-.025em}
+#task-dialog .form-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+#task-dialog label,#task-dialog .form-grid>*{min-width:0}
+#task-dialog .field{width:100%}
+#task-dialog textarea[name=description]{min-height:62px}
+#task-dialog #task-links{background:white;border:1px solid #dbe4e4;border-radius:10px;padding:10px 14px;display:grid;gap:8px}
+#task-links summary{cursor:pointer;padding:4px 0}
+#task-dialog .dialog-actions{position:sticky;bottom:0;background:white;padding:12px 0 4px;margin:0;border-top:1px solid #dbe4e4;z-index:1}
+.report-files{display:grid;grid-template-columns:1fr auto;gap:8px 16px;align-items:center;background:#eff7f5;border:1px solid #c3dcd7;padding:16px;border-radius:10px}
+.report-files[hidden]{display:none}
+.report-files h3{font-size:1rem;color:#143e38;margin:0}
+.report-files h3 small{font-size:.75rem;font-weight:400;color:#526c66;margin-left:5px}
+.report-files p{font-size:.85rem;line-height:1.4;color:#365650;margin:4px 0 0}
+#task-dialog .report-picker{position:relative;display:inline-flex;align-items:center;padding:8px 14px;border-radius:7px;background:white;color:#164e44;border:1px solid #83a99e;font-weight:600;overflow:hidden}
+.report-picker input{position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}
+.report-picker:focus-within{outline:2px solid #106453;outline-offset:2px}
+#task-upload-queue,#task-upload-status{grid-column:1/-1;margin:0}
+#task-upload-queue{list-style:none;padding:0}
+#task-upload-queue li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 0;border-top:1px solid #c3dcd7;overflow-wrap:anywhere}
+#task-upload-queue:empty,#task-upload-status:empty{display:none}
+@media(max-width:600px){#task-dialog .form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.report-files{grid-template-columns:1fr}.report-picker{justify-self:start}}
