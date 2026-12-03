@@ -1468,6 +1468,70 @@ function teamPage() {
  </div>`;
 }
 
+let pendingTaskFiles = [];
+let savingTask = false;
+const acceptsTaskFiles = status => ['Done', 'Blocked'].includes(status);
+
+function updateTaskUpload() {
+  const form = $('task-form');
+  const section = $('task-report-files');
+  if (!section) return;
+  const enabled = acceptsTaskFiles(form.elements.status.value) && state.workspace.role !== 'viewer';
+  section.hidden = !enabled;
+  const queue = $('task-upload-queue');
+  queue.innerHTML = pendingTaskFiles.map((file, index) =>
+    `<li><span>${esc(file.name)}</span><button type="button" class="text-link" data-drop-pending="${index}" aria-label="Remove ${esc(file.name)}">Remove</button></li>`
+  ).join('');
+  $('save-task').textContent = enabled && pendingTaskFiles.length ? 'Save task & upload' : 'Save task';
+}
+
+function attachTaskEditor(form) {
+  pendingTaskFiles = [];
+  form.dataset.savedBody = '';
+  $('task-report-files')?.remove();
+  form.querySelector('.form-grid').insertAdjacentHTML('afterend', `
+    <section id="task-report-files" class="report-files" aria-labelledby="report-files-title">
+      <div><h3 id="report-files-title">Report files <small>Optional</small></h3>
+      <p>Files are saved to Research Library and linked to this task when you save.</p></div>
+      <label class="report-picker">Choose files<input type="file" multiple aria-label="Choose report files" id="report-file-picker"></label>
+      <ul id="task-upload-queue"></ul><p id="task-upload-status" role="status"></p>
+    </section>`);
+  $('report-file-picker').onchange = event => {
+    for (const file of event.target.files) {
+      if (!pendingTaskFiles.some(f => f.name === file.name && f.size === file.size && f.lastModified === file.lastModified))
+        pendingTaskFiles.push(file);
+    }
+    event.target.value = '';
+    updateTaskUpload();
+  };
+  $('task-upload-queue').onclick = event => {
+    const remove = event.target.closest('[data-drop-pending]');
+    if (remove) { pendingTaskFiles.splice(Number(remove.dataset.dropPending), 1); updateTaskUpload(); }
+  };
+  form.elements.status.onchange = updateTaskUpload;
+  const grid = form.querySelector('.form-grid');
+  grid.prepend(form.elements.status.closest('label'));
+  const links = $('task-links');
+  const tools = links.querySelector('.rf-detail');
+  if (tools) {
+    const details = document.createElement('details');
+    details.className = 'task-extra-tools';
+    details.innerHTML = '<summary>Discussion, dependencies &amp; research tools</summary>';
+    tools.replaceWith(details);
+    details.append(tools);
+  }
+  updateTaskUpload();
+}
+
+$('task-dialog').addEventListener('cancel', event => { if (savingTask) event.preventDefault(); });
+
+async function uploadTaskFile(id, file) {
+  const body = new FormData();
+  body.append('file', file);
+  body.append('taskId', id);
+  await api('/files', {method:'POST', body, form:true});
+}
+
 function openTask(task = null) {
   const dlg = $('task-dialog');
   const f = $('task-form');
@@ -1499,6 +1563,7 @@ function openTask(task = null) {
   f.elements.assigneeId.value = task?.assignee_id || '';
   if(task?.id) links.insertAdjacentHTML('afterbegin',taskFileButton(task));
   if(task?.id) links.insertAdjacentHTML('beforeend',detailPanel(task));
+  attachTaskEditor(f);
   dlg.showModal();
   connectLive();
 }
@@ -1520,11 +1585,41 @@ async function createTask(form) {
     assigneeId: data.assigneeId ? Number(data.assigneeId) : null,
     dueDate: data.dueDate || null
   };
-  if (id) await api('/tasks/' + id, { method: 'PATCH', body });
-  else await api('/tasks', { method: 'POST', body });
-  $('task-dialog').close();
-  toast(id ? 'Task updated' : 'New research task created');
-  await reload();
+  if (savingTask) return;
+  savingTask = true;
+  form.inert = true;
+  const status = $('task-upload-status');
+  try {
+    const signature = JSON.stringify({...body, revision:undefined});
+    if (form.dataset.savedBody !== signature) {
+      const task = await api(id ? '/tasks/' + id : '/tasks', {method:id ? 'PATCH' : 'POST', body});
+      form.elements.id.value = task.id;
+      form.dataset.revision = task.revision;
+      form.dataset.savedBody = signature;
+    }
+    if (acceptsTaskFiles(data.status) && pendingTaskFiles.length) {
+      const failures = [];
+      for (const file of [...pendingTaskFiles]) {
+        status.textContent = 'Uploading ' + file.name + '…';
+        try {
+          await uploadTaskFile(form.elements.id.value, file);
+          pendingTaskFiles.splice(pendingTaskFiles.indexOf(file), 1);
+        } catch (error) { failures.push(file.name + ' — ' + error.message); }
+      }
+      updateTaskUpload();
+      if (failures.length) {
+        status.textContent = 'Task saved. Retry or remove the remaining files. ' + failures.join(' · ');
+        await reload({quiet:true});
+        return;
+      }
+    }
+    $('task-dialog').close();
+    toast(acceptsTaskFiles(data.status) && status.textContent ? 'Task and files saved' : 'Task saved');
+    await reload();
+  } finally {
+    form.inert = false;
+    savingTask = false;
+  }
 }
 
 async function handleAgent(message,fileIds) {
@@ -1845,9 +1940,7 @@ document.addEventListener('click', async e => {
       return;
     }
     if (el.hasAttribute('data-complete')) {
-      await api('/tasks/' + el.dataset.complete, { method: 'PATCH', body: { status: 'Done' } });
-      toast('Task marked completed');
-      await reload();
+      openTask({...taskById(el.dataset.complete), status:'Done'});
       return;
     }
     if (el.hasAttribute('data-delete-task')) {
@@ -2236,10 +2329,7 @@ $('task-upload').onchange = event => {
   changeTaskFiles(async id => {
     const failures = [];
     for (const file of files) {
-      const body = new FormData();
-      body.append('file', file);
-      body.append('taskId', id);
-      try { await api('/files', {method:'POST',body,form:true}); }
+      try { await uploadTaskFile(id, file); }
       catch (error) { failures.push(file.name + ' — ' + error.message); }
     }
     return [`${files.length - failures.length} of ${files.length} saved to Research Library.`, ...failures].join(' ');
@@ -2401,7 +2491,7 @@ function graphView(){
   }).join('')+'</div></div>';
 }
 document.addEventListener('change',e=>{
-  if(e.target.dataset.cardStatus){const t=taskById(e.target.dataset.cardStatus);if(t)batch([changeItem(t,{status:e.target.value})]);}
+  if(e.target.dataset.cardStatus){const t=taskById(e.target.dataset.cardStatus);if(t){const status=e.target.value;if(acceptsTaskFiles(status)){e.target.value=t.status;openTask({...t,status});}else batch([changeItem(t,{status})]);}}
   if(e.target.dataset.pick){const id=Number(e.target.dataset.pick);if(e.target.checked)selectedTasks.add(id);else selectedTasks.delete(id);$('bulk-tools').innerHTML=bulkTools();}
   if(e.target.id==='batch-kind')$('batch-options').innerHTML=bulkOptions(e.target.value);
 });
