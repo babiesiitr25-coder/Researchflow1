@@ -225,6 +225,7 @@ async function initialize() {
     source_id INTEGER NOT NULL REFERENCES research_files(id) ON DELETE CASCADE,
     PRIMARY KEY(task_id,source_id)
   );
+  ALTER TABLE task_sources ADD COLUMN IF NOT EXISTS task_upload boolean NOT NULL DEFAULT false;
   ALTER TABLE notes ADD COLUMN IF NOT EXISTS source_id INTEGER REFERENCES research_files(id) ON DELETE SET NULL;
   ALTER TABLE notes ADD COLUMN IF NOT EXISTS task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL;
   ALTER TABLE activities ADD COLUMN IF NOT EXISTS record_kind TEXT;
@@ -880,7 +881,7 @@ app.get('/api/dashboard', required, async (req, res, next) => {
     const wsId = req.workspaceId;
     const [tasks, notes, files, activities, members, deps, comments, runs, limits, projects, collections] = await Promise.all([
       q(
-        `SELECT t.*,to_char(t.start_date,'YYYY-MM-DD') AS start_date,ARRAY(SELECT source_id FROM task_sources WHERE task_id=t.id) AS source_ids,to_char(t.due_date,'YYYY-MM-DD') AS due_date,u.name AS assignee_name
+        `SELECT t.*,to_char(t.start_date,'YYYY-MM-DD') AS start_date,ARRAY(SELECT source_id FROM task_sources WHERE task_id=t.id) AS source_ids,ARRAY(SELECT source_id FROM task_sources WHERE task_id=t.id AND task_upload) AS attachment_ids,to_char(t.due_date,'YYYY-MM-DD') AS due_date,u.name AS assignee_name
          FROM tasks t LEFT JOIN users u ON t.assignee_id=u.id
          WHERE t.workspace_id=$1
          ORDER BY CASE t.status WHEN 'In progress' THEN 0 WHEN 'Blocked' THEN 1 WHEN 'To do' THEN 2 ELSE 3 END, t.updated_at DESC LIMIT 500`,
@@ -1210,6 +1211,16 @@ app.get('/api/files/:id/preview',required,async(req,res,next)=>{
   }catch(e){return err(res,'Text preview could not be extracted. The original file is available to download.',422);}
 });
 
+async function reportedTask(client, workspace, id) {
+  if (!/^[1-9]\d{0,9}$/.test(String(id)) || Number(id) > 2147483647) throw Error('Invalid task ID');
+  const {rows} = await client.query(
+    'SELECT id,phase,status FROM tasks WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [workspace,id]);
+  if (!rows.length || !['Done','Blocked'].includes(rows[0].status)) {
+    throw Object.assign(Error('The task must be marked Done or Blocked to manage its files.'), {status:409});
+  }
+  return rows[0];
+}
+
 app.post('/api/files', required, uploads.single('file'), async (req, res, next) => {
   try {
     if (!req.file) return err(res, 'Choose a file');
@@ -1231,6 +1242,7 @@ app.post('/api/files', required, uploads.single('file'), async (req, res, next) 
       }catch{ /* Extraction is optional. Preserve the uploaded original. */ }
     }
     const stored = await transaction(async c => {
+      const task = req.body.taskId === undefined ? null : await reportedTask(c, wsId, req.body.taskId);
       if(req.body.project){
         await checkLibraryProject(c,wsId,req.body.project);
         metadata.library={projects:[req.body.project]};
@@ -1242,8 +1254,9 @@ app.post('/api/files', required, uploads.single('file'), async (req, res, next) 
         `INSERT INTO research_files(workspace_id,original_name,mime_type,bytes,content,uploaded_by,project_phase,citation_meta,tags)
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
          RETURNING id,original_name,mime_type,bytes,created_at,reading_status,project_phase,tags,citation_meta,user_notes,ai_review_data`,
-        [wsId, original, req.file.mimetype || 'application/octet-stream', req.file.size, req.file.buffer, req.session.userId, phase,metadata,tags]
+        [wsId, original, req.file.mimetype || 'application/octet-stream', req.file.size, req.file.buffer, req.session.userId, task?.phase || phase,metadata,tags]
       );
+      if (task) await c.query('INSERT INTO task_sources(task_id,source_id,task_upload) VALUES($1,$2,true)', [task.id,r.rows[0].id]);
       await activity(c, wsId, req.session.userId, 'Uploaded file: ' + original, 'file', r.rows[0].id);
       return r.rows[0];
     });
@@ -1366,6 +1379,11 @@ app.delete('/api/files/:id', required, async (req, res, next) => {
   try {
     const wsId = req.workspaceId;
     await transaction(async c => {
+      if (req.query.taskId !== undefined) {
+        const task = await reportedTask(c, wsId, req.query.taskId);
+        const link = await c.query('SELECT 1 FROM task_sources WHERE task_id=$1 AND source_id=$2 AND task_upload FOR UPDATE', [task.id,req.params.id]);
+        if (!link.rowCount) throw Error('File not found');
+      }
       const r = await c.query(
         'DELETE FROM research_files WHERE id=$1 AND workspace_id=$2 RETURNING original_name',
         [req.params.id, wsId]
