@@ -255,7 +255,7 @@ function restoreDialogs(dialogs){
   for(const [kind,id] of dialogs||[]){
     const task=taskById(id),file=state.data.files.find(f=>f.id===id);
     if(kind==='task' && task) openTask(task);
-    if(kind==='files' && task && acceptsTaskFiles(task.status)){
+    if(kind==='files' && task){
       showTaskFiles(task);$('task-file-message').textContent='';$('task-files').showModal();
     }
     if(kind==='preview' && file) libPreview(file);
@@ -1559,13 +1559,12 @@ function teamPage() {
 
 let pendingTaskFiles = [];
 let savingTask = false;
-const acceptsTaskFiles = status => ['Done', 'Blocked'].includes(status);
+
 
 function updateTaskUpload() {
-  const form = $('task-form');
   const section = $('task-report-files');
   if (!section) return;
-  const enabled = acceptsTaskFiles(form.elements.status.value) && state.workspace.role !== 'viewer';
+  const enabled = state.workspace.role !== 'viewer';
   section.hidden = !enabled;
   const queue = $('task-upload-queue');
   queue.innerHTML = pendingTaskFiles.map((file, index) =>
@@ -1580,9 +1579,9 @@ function attachTaskEditor(form) {
   $('task-report-files')?.remove();
   form.querySelector('.form-grid').insertAdjacentHTML('afterend', `
     <section id="task-report-files" class="report-files" aria-labelledby="report-files-title">
-      <div><h3 id="report-files-title">Report files <small>Optional</small></h3>
+      <div><h3 id="report-files-title">Task files <small>Optional</small></h3>
       <p>Files are saved to Research Library and linked to this task when you save.</p></div>
-      <label class="report-picker">Choose files<input type="file" multiple aria-label="Choose report files" id="report-file-picker"></label>
+      <label class="report-picker">Choose files<input type="file" multiple aria-label="Choose task files" id="report-file-picker"></label>
       <ul id="task-upload-queue"></ul><p id="task-upload-status" role="status"></p>
     </section>`);
   $('report-file-picker').onchange = event => {
@@ -1686,7 +1685,7 @@ async function createTask(form) {
       form.dataset.revision = task.revision;
       form.dataset.savedBody = signature;
     }
-    if (acceptsTaskFiles(data.status) && pendingTaskFiles.length) {
+    if (pendingTaskFiles.length) {
       const failures = [];
       for (const file of [...pendingTaskFiles]) {
         status.textContent = 'Uploading ' + file.name + '…';
@@ -1703,7 +1702,7 @@ async function createTask(form) {
       }
     }
     $('task-dialog').close();
-    toast(acceptsTaskFiles(data.status) && status.textContent ? 'Task and files saved' : 'Task saved');
+    toast(status.textContent ? 'Task and files saved' : 'Task saved');
     await reload();
   } finally {
     form.inert = false;
@@ -2360,7 +2359,6 @@ function connectLive(){
 $('task-dialog').addEventListener('close',connectLive);
 function pick(t){return '<input type="checkbox" aria-label="Select '+esc(t.title)+'" data-pick="'+t.id+'" '+(selectedTasks.has(t.id)?'checked':'')+'>';}
 function taskFileButton(task) {
-  if (!['Done','Blocked'].includes(task.status)) return '';
   return `<button type="button" class="tiny-btn" data-task-files="${task.id}">Task files (${task.attachment_ids?.length || 0})</button>`;
 }
 
@@ -2368,7 +2366,7 @@ function showTaskFiles(task) {
   const dialog = $('task-files');
   dialog.dataset.taskId = task.id;
   $('task-files-title').textContent = task.title;
-  const writable = state.workspace.role !== 'viewer' && ['Done','Blocked'].includes(task.status);
+  const writable = state.workspace.role !== 'viewer';
   $('task-upload-label').hidden = !writable;
   const ids = new Set(task.attachment_ids || []);
   $('task-file-list').innerHTML = state.data.files.filter(file => ids.has(file.id)).map(file =>
@@ -2580,7 +2578,7 @@ function graphView(){
   }).join('')+'</div></div>';
 }
 document.addEventListener('change',e=>{
-  if(e.target.dataset.cardStatus){const t=taskById(e.target.dataset.cardStatus);if(t){const status=e.target.value;if(acceptsTaskFiles(status)){e.target.value=t.status;openTask({...t,status});}else batch([changeItem(t,{status})]);}}
+  if(e.target.dataset.cardStatus){const t=taskById(e.target.dataset.cardStatus);if(t){const status=e.target.value;if(['Done','Blocked'].includes(status)){e.target.value=t.status;openTask({...t,status});}else batch([changeItem(t,{status})]);}}
   if(e.target.dataset.pick){const id=Number(e.target.dataset.pick);if(e.target.checked)selectedTasks.add(id);else selectedTasks.delete(id);$('bulk-tools').innerHTML=bulkTools();}
   if(e.target.id==='batch-kind')$('batch-options').innerHTML=bulkOptions(e.target.value);
 });
