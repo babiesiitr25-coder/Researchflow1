@@ -1211,12 +1211,12 @@ app.get('/api/files/:id/preview',required,async(req,res,next)=>{
   }catch(e){return err(res,'Text preview could not be extracted. The original file is available to download.',422);}
 });
 
-async function reportedTask(client, workspace, id) {
+async function attachmentTask(client, workspace, id) {
   if (!/^[1-9]\d{0,9}$/.test(String(id)) || Number(id) > 2147483647) throw Error('Invalid task ID');
   const {rows} = await client.query(
-    'SELECT id,phase,status FROM tasks WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [workspace,id]);
-  if (!rows.length || !['Done','Blocked'].includes(rows[0].status)) {
-    throw Object.assign(Error('The task must be marked Done or Blocked to manage its files.'), {status:409});
+    'SELECT id,phase FROM tasks WHERE workspace_id=$1 AND id=$2 FOR UPDATE', [workspace,id]);
+  if (!rows.length) {
+    throw Object.assign(Error('This task is no longer available in the current workspace.'), {status:409});
   }
   return rows[0];
 }
@@ -1242,7 +1242,7 @@ app.post('/api/files', required, uploads.single('file'), async (req, res, next) 
       }catch{ /* Extraction is optional. Preserve the uploaded original. */ }
     }
     const stored = await transaction(async c => {
-      const task = req.body.taskId === undefined ? null : await reportedTask(c, wsId, req.body.taskId);
+      const task = req.body.taskId === undefined ? null : await attachmentTask(c, wsId, req.body.taskId);
       if(req.body.project){
         await checkLibraryProject(c,wsId,req.body.project);
         metadata.library={projects:[req.body.project]};
@@ -1380,7 +1380,7 @@ app.delete('/api/files/:id', required, async (req, res, next) => {
     const wsId = req.workspaceId;
     await transaction(async c => {
       if (req.query.taskId !== undefined) {
-        const task = await reportedTask(c, wsId, req.query.taskId);
+        const task = await attachmentTask(c, wsId, req.query.taskId);
         const link = await c.query('SELECT 1 FROM task_sources WHERE task_id=$1 AND source_id=$2 AND task_upload FOR UPDATE', [task.id,req.params.id]);
         if (!link.rowCount) throw Error('File not found');
       }
