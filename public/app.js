@@ -318,7 +318,10 @@ function labelDialogBack(dialog){
   close.style.whiteSpace='nowrap';
 }
 new MutationObserver(changes=>{
-  for(const change of changes)if(change.target.matches('dialog[open]'))labelDialogBack(change.target);
+  const dialogs=changes.filter(change=>change.target.matches('dialog'));
+  if(!dialogs.length)return;
+  for(const change of dialogs)if(change.target.open)labelDialogBack(change.target);
+  if(state.user && navigationScope===personalKey('navigation'))writeNavigation('replaceState',workspaceLocation(),openDialogs());
 }).observe(document.body,{subtree:true,attributes:true,attributeFilter:['open']});
 document.addEventListener('click',e=>{if(e.target.closest('#workspace-back'))workspaceBack();});
 function render() {
