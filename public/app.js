@@ -1497,6 +1497,7 @@ function openTask(task = null) {
     `<option value="">Unassigned</option>` +
     state.data.members.map(m => `<option value="${m.id}">${esc(m.name)}</option>`).join('');
   f.elements.assigneeId.value = task?.assignee_id || '';
+  if(task?.id) links.insertAdjacentHTML('afterbegin',taskFileButton(task));
   if(task?.id) links.insertAdjacentHTML('beforeend',detailPanel(task));
   dlg.showModal();
   connectLive();
@@ -2176,6 +2177,86 @@ function connectLive(){
 }
 $('task-dialog').addEventListener('close',connectLive);
 function pick(t){return '<input type="checkbox" aria-label="Select '+esc(t.title)+'" data-pick="'+t.id+'" '+(selectedTasks.has(t.id)?'checked':'')+'>';}
+function taskFileButton(task) {
+  if (!['Done','Blocked'].includes(task.status)) return '';
+  return `<button type="button" class="tiny-btn" data-task-files="${task.id}">Task files (${task.attachment_ids?.length || 0})</button>`;
+}
+
+function showTaskFiles(task) {
+  const dialog = $('task-files');
+  dialog.dataset.taskId = task.id;
+  $('task-files-title').textContent = task.title;
+  const writable = state.workspace.role !== 'viewer' && ['Done','Blocked'].includes(task.status);
+  $('task-upload-label').hidden = !writable;
+  const ids = new Set(task.attachment_ids || []);
+  $('task-file-list').innerHTML = state.data.files.filter(file => ids.has(file.id)).map(file =>
+    `<p><a href="/api/files/${file.id}/download">${esc(file.original_name)}</a>
+      ${writable ? `<button type="button" class="tiny-btn danger" data-delete-task-file="${file.id}" aria-label="Delete ${esc(file.original_name)}">Delete</button>` : ''}</p>`
+  ).join('') || '<p>No files uploaded for this task.</p>';
+}
+
+document.addEventListener('click', event => {
+  const opener = event.target.closest('[data-task-files]');
+  if (!opener) return;
+  const task = taskById(opener.dataset.taskFiles);
+  if (!task) return;
+  showTaskFiles(task);
+  $('task-file-message').textContent = '';
+  $('task-files').showModal();
+});
+
+$('task-files-close').onclick = () => $('task-files').close();
+$('task-files').addEventListener('cancel', event => {
+  if ($('task-upload').disabled) event.preventDefault();
+});
+
+async function changeTaskFiles(action) {
+  const input = $('task-upload');
+  if (input.disabled) return;
+  const id = $('task-files').dataset.taskId;
+  input.disabled = $('task-files-close').disabled = true;
+  try {
+    $('task-file-message').textContent = 'Saving…';
+    $('task-file-message').textContent = await action(id);
+    await reload({quiet:true});
+    const task = taskById(id);
+    if (task) showTaskFiles(task);
+    else $('task-files').close();
+  } catch (error) {
+    $('task-file-message').textContent = error.message;
+  } finally {
+    input.disabled = $('task-files-close').disabled = false;
+    input.value = '';
+  }
+}
+
+$('task-upload').onchange = event => {
+  const files = Array.from(event.target.files);
+  if (!files.length) return;
+  changeTaskFiles(async id => {
+    const failures = [];
+    for (const file of files) {
+      const body = new FormData();
+      body.append('file', file);
+      body.append('taskId', id);
+      try { await api('/files', {method:'POST',body,form:true}); }
+      catch (error) { failures.push(file.name + ' — ' + error.message); }
+    }
+    return [`${files.length - failures.length} of ${files.length} saved to Research Library.`, ...failures].join(' ');
+  });
+};
+
+$('task-file-list').onclick = event => {
+  const button = event.target.closest('[data-delete-task-file]');
+  if (!button || $('task-upload').disabled) return;
+  const file = state.data.files.find(f => f.id === Number(button.dataset.deleteTaskFile));
+  if (!file || !confirm(`Delete “${file.original_name}” from Research Library and all linked records?`)) return;
+  changeTaskFiles(async id => {
+    await api('/files/' + file.id + '?taskId=' + id, {method:'DELETE'});
+    return 'File deleted from Research Library.';
+  });
+};
+
 function boardTools(){
   const clear=dueFilter||assigneeFilter!==null||openOnly||state.quickFilter||state.search||state.filter!=='All'||state.phaseFilter!=='All';
   const views=['Board','Table','Schedule'].map(v=>'<button aria-pressed="'+(boardView===v)+'" data-board="'+v+'">'+v+'</button>').join('');
@@ -2198,7 +2279,7 @@ function taskBoardRow(t){
   const concurrent=due&&t.status!=='Done'?state.data.tasks.filter(x=>x.status!=='Done'&&x.due_date===due).length:0;
   const blocker=t.status==='Blocked'&&t.description?'<small class="tb-blocker">'+esc(t.description.slice(0,100))+'</small>':'';
   const menu=writable?'<details class="lib-menu"><summary aria-label="Actions for '+esc(t.title)+'">⋯</summary><div><button data-edit="'+t.id+'">Edit task</button><label>Move to<select class="field" data-card-status="'+t.id+'">'+statuses.map(v=>'<option '+(t.status===v?'selected':'')+'>'+v+'</option>').join('')+'</select></label><button class="danger" data-delete-task="'+t.id+'">Delete task</button></div></details>':'';
-  return '<article class="tb-row" draggable="'+writable+'" data-drag="'+t.id+'">'+pick(t)+'<div class="tb-name"><button class="text-link" data-edit="'+t.id+'">'+esc(t.title)+'</button><small>'+esc(t.phase)+'</small>'+blocker+(refs?'<details><summary>Linked records</summary>'+refs+'</details>':'')+'</div><span class="tb-owner">'+esc(t.assignee_name||'Unassigned')+'</span>'+priorityPill(t.priority)+'<span class="tb-date '+(late?'late':'')+'" title="'+(concurrent>1?concurrent+' tasks due on this date':esc(due))+'">'+(late?'Overdue · ':'')+esc(due?shortDate(due+'T12:00:00'):'No due date')+'</span>'+menu+'</article>';
+  return '<article class="tb-row" draggable="'+writable+'" data-drag="'+t.id+'">'+pick(t)+'<div class="tb-name"><button class="text-link" data-edit="'+t.id+'">'+esc(t.title)+'</button><small>'+esc(t.phase)+'</small>'+blocker+taskFileButton(t)+(refs?'<details><summary>Linked records</summary>'+refs+'</details>':'')+'</div><span class="tb-owner">'+esc(t.assignee_name||'Unassigned')+'</span>'+priorityPill(t.priority)+'<span class="tb-date '+(late?'late':'')+'" title="'+(concurrent>1?concurrent+' tasks due on this date':esc(due))+'">'+(late?'Overdue · ':'')+esc(due?shortDate(due+'T12:00:00'):'No due date')+'</span>'+menu+'</article>';
 }
 function boardContent(){
   const rows=filteredTasks();
