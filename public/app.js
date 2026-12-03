@@ -3824,3 +3824,98 @@ document.addEventListener('click',e=>{
   goto('agent');handleAgent(msg);
 });
 boot();
+
+// Reuse a single dictation control across forms, dialogs, and editable table cells.
+function enableDictation() {
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'button secondary small';
+  button.setAttribute('aria-keyshortcuts','Alt+Shift+D');
+  button.title = 'Speak into this field (Alt+Shift+D)';
+  button.style.cssText = 'position:fixed;z-index:11000;white-space:nowrap;background:white;color:#14594d;border:1px solid #8bb6ab;border-radius:8px;padding:5px 12px;box-shadow:0 2px 8px #18372e26';
+  const hint = document.createElement('span');
+  hint.setAttribute('role','status');
+  hint.style.cssText = 'position:fixed;z-index:11000;max-width:min(290px,90vw);padding:6px 10px;border-radius:6px;background:#173b34;color:white;font-size:13px';
+  let field, recognition, hintTimer;
+  function eligible(el) {
+    return el?.matches?.('textarea,input:not([type]),input[type="text"],input[type="search"],input[type="email"],input[type="url"],input[type="tel"]') &&
+      !el.matches(':disabled,[readonly],[autocomplete="one-time-code"]') && !el.closest('[inert]');
+  }
+  function dismiss() {
+    const active=recognition;
+    recognition=null;active?.abort();field=null;
+    button.style.display=hint.style.display='none';
+    clearTimeout(hintTimer);
+  }
+  function position() {
+    if(!field?.isConnected || !field.getClientRects().length)return dismiss();
+    const r=field.getBoundingClientRect();
+    if(r.bottom<=0 || r.top>=innerHeight)return dismiss();
+    const top=r.bottom+button.offsetHeight+4<=innerHeight ? r.bottom+4 : Math.max(4,r.top-button.offsetHeight-4);
+    button.style.top=top+'px';
+    button.style.left=Math.max(4,Math.min(innerWidth-button.offsetWidth-4,r.right-button.offsetWidth))+'px';
+    hint.style.top=Math.max(4,Math.min(innerHeight-hint.offsetHeight-4,top+button.offsetHeight+4))+'px';
+    hint.style.left=Math.max(4,Math.min(innerWidth-hint.offsetWidth-4,r.right-hint.offsetWidth))+'px';
+  }
+  function message(text) {
+    hint.textContent=text;hint.style.display='block';position();
+    clearTimeout(hintTimer);hintTimer=setTimeout(()=>{hint.style.display='none';},6500);
+  }
+  function show(el) {
+    if(el===field)return;
+    dismiss();
+    if(!eligible(el))return;
+    field=el;
+    (el.closest('dialog') || document.body).append(button,hint);
+    button.textContent='Dictate';button.setAttribute('aria-pressed','false');
+    button.style.display='inline-flex';position();
+  }
+  function dictate() {
+    if(!eligible(field) || !field.isConnected)return dismiss();
+    if(recognition){recognition.stop();return;}
+    if(!Recognition){message('Use your device’s keyboard dictation in this browser.');return;}
+    const target=field, session=new Recognition();
+    recognition=session;
+    session.lang=navigator.language || 'en';
+    session.continuous=true;
+    session.interimResults=false;
+    session.onresult=event=>{
+      if(session!==recognition || target!==field || !eligible(target) || !target.isConnected)return;
+      const words=Array.from(event.results).slice(event.resultIndex).filter(result=>result.isFinal).map(result=>result[0].transcript.trim()).filter(Boolean).join(' ');
+      if(!words)return;
+      const original=target.value,start=target.selectionStart??original.length,end=target.selectionEnd??start;
+      let insert=(start && !/\s/.test(original[start-1]) && !/^[.,!?;:]/.test(words)?' ':'')+words;
+      if(end<original.length && !/^[\s.,!?;:]/.test(original.slice(end)))insert+=' ';
+      if(target.maxLength>=0)insert=insert.slice(0,Math.max(0,target.maxLength-original.length+end-start));
+      if(target.selectionStart!==null)target.setRangeText(insert,start,end,'end');
+      else target.value=original.slice(0,start)+insert+original.slice(end);
+      target.dispatchEvent(new Event('input',{bubbles:true}));
+    };
+    session.onerror=event=>{
+      if(session!==recognition)return;
+      const errors={'not-allowed':'Allow microphone access to dictate.','audio-capture':'No microphone is available.','no-speech':'No speech detected. Select Dictate to try again.',network:'Speech recognition could not connect. Try again.'};
+      if(event.error!=='aborted')message(errors[event.error] || 'Dictation is unavailable. You can still type in this field.');
+    };
+    session.onend=()=>{
+      if(session!==recognition)return;
+      recognition=null;button.textContent='Dictate';button.setAttribute('aria-pressed','false');position();
+    };
+    try {session.start();button.textContent='Stop dictation';button.setAttribute('aria-pressed','true');position();}
+    catch {recognition=null;message('Unable to start dictation. Check microphone access and try again.');}
+  }
+  button.addEventListener('pointerdown',event=>event.preventDefault());
+  button.addEventListener('click',dictate);
+  document.addEventListener('focusin',event=>{if(event.target!==button)show(event.target);});
+  document.addEventListener('focusout',()=>queueMicrotask(()=>{
+    if(field && document.activeElement!==field && document.activeElement!==button)dismiss();
+  }));
+  document.addEventListener('keydown',event=>{
+    if(field && event.altKey && event.shiftKey && event.code==='KeyD'){event.preventDefault();dictate();}
+  });
+  window.addEventListener('scroll',()=>{if(field)position();},true);
+  window.addEventListener('resize',()=>{if(field)position();});
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)dismiss();});
+  new MutationObserver(()=>{if(field && !field.isConnected)dismiss();}).observe(document.body,{childList:true,subtree:true});
+}
+enableDictation();
