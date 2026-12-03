@@ -95,9 +95,11 @@ async function reload({ quiet = false } = {}) {
     if (state.activeReviewFileId && !validIds.has(state.activeReviewFileId)) {
       state.activeReviewFileId = null;
     }
+    const dialogs = initializeNavigation();
     renderWorkspaceHeader();
     renderSidebar();
     render();
+    restoreDialogs(dialogs);
     connectLive();
     $('content').removeAttribute('aria-busy');
     $('sync-status').innerHTML = '<span class="online-dot"></span> Synced';
@@ -191,7 +193,7 @@ function showApp() {
   $('top-avatar').textContent = initials(state.user.name);
   renderWorkspaceHeader();
   renderSidebar();
-  render();
+  if (navigationScope === personalKey('navigation')) render();
 }
 
 function renderSidebar() {
@@ -207,37 +209,117 @@ function renderSidebar() {
     .join('');
 }
 
-const workspaceTrail=[];
-let trailScope='',lastLocation='';
+let navigationScope = '', locationKey = '', navigationDepth = 0;
 function workspaceLocation(){
   const page=state.page,loc={page};
   if(page==='tasks')loc.view=boardView;
+  if(page==='notes') Object.assign(loc,{editor:notebookView.open,expanded:[...notebookView.expanded],note:draftPage?.id||0});
   if(page==='analysis'){const a=analysisDraft();loc.entry=labEntry.get(a)||'';loc.pane=labPanes.get(a)||'Figure';}
-  if(page==='files'){const l=libraryState();Object.assign(loc,{project:l.project,collection:l.collection,phase:state.libPhaseFilter,browse:!!l.browseFiles,unfiled:!!l.unfiled});}
+  if(page==='files'){const l=libraryState();Object.assign(loc,{project:l.project,collection:l.collection,phase:state.libPhaseFilter,browse:!!l.browseFiles,unfiled:!!l.unfiled,review:state.activeReviewFileId});}
   return loc;
 }
+function applyLocation(loc) {
+  if (!loc || !['overview','tasks','files','notes','analysis','activity','agent','team'].includes(loc.page)) loc={page:'overview'};
+  state.page=loc.page;
+  if(loc.page==='tasks') boardView=['Board','Table','Schedule'].includes(loc.view)?loc.view:'Board';
+  if(loc.page==='analysis'){
+    const a=analysisDraft();
+    if(loc.entry) labEntry.set(a,loc.entry); else labEntry.delete(a);
+    labPanes.set(a,loc.pane||'Figure');
+  }
+  if(loc.page==='files'){
+    Object.assign(libraryState(),{project:loc.project||'',collection:loc.collection||'',browseFiles:!!loc.browse,unfiled:!!loc.unfiled});
+    state.libPhaseFilter=loc.phase||'All';
+    state.activeReviewFileId=state.data.files.some(f=>f.id===loc.review)?loc.review:null;
+  }
+  if(loc.page==='notes'){
+    initializeNotebook();
+    notebookView.expanded=new Set(loc.expanded||[]);
+    notebookView.open=!!loc.editor;
+    const n=loc.editor && state.data.notes.find(n=>n.id===loc.note);
+    if(n && !draftPage.dirty && draftPage.id!==n.id){
+      const meta=unpackNote(n.body);
+      draftPage={title:meta.title,type:meta.type,status:meta.status,id:n.id,revision:n.revision,sourceId:n.source_id||'',taskId:n.task_id||'',blocks:parseBlocks(meta.body)};
+    }
+  }
+}
+function openDialogs(){
+  const dialogs=[];
+  if($('task-dialog').open && Number($('task-form').elements.id.value)) dialogs.push(['task',Number($('task-form').elements.id.value)]);
+  if($('task-files').open) dialogs.push(['files',Number($('task-files').dataset.taskId)]);
+  if($('library-dialog')?.open && $('library-dialog').dataset.previewId) dialogs.push(['preview',Number($('library-dialog').dataset.previewId)]);
+  if($('source-reader')?.open) dialogs.push(['reader',Number($('source-reader').dataset.id)]);
+  return dialogs;
+}
+function restoreDialogs(dialogs){
+  for(const [kind,id] of dialogs||[]){
+    const task=taskById(id),file=state.data.files.find(f=>f.id===id);
+    if(kind==='task' && task) openTask(task);
+    if(kind==='files' && task && acceptsTaskFiles(task.status)){
+      showTaskFiles(task);$('task-file-message').textContent='';$('task-files').showModal();
+    }
+    if(kind==='preview' && file) libPreview(file);
+    if(kind==='reader' && file) readSource(id);
+  }
+}
+function initializeNavigation(){
+  const scope=personalKey('navigation');
+  if(navigationScope===scope)return;
+  navigationScope=scope;
+  const entry=history.state?.researchflow;
+  const saved=entry?.scope===scope?entry:null;
+  navigationDepth=saved?.depth||0;
+  applyLocation(saved?.loc);
+  locationKey='';
+  return saved?.dialogs;
+}
+function writeNavigation(method,loc,dialogs=[]){
+  const entry={scope:navigationScope,loc,depth:navigationDepth,dialogs};
+  history[method]({...history.state,researchflow:entry},'');
+}
 function updateBack(){
-  const scope=JSON.stringify([state.user.id,state.workspace?.id]);
-  if(scope!==trailScope){workspaceTrail.length=0;lastLocation='';trailScope=scope;}
-  const current=JSON.stringify(workspaceLocation());
-  if(lastLocation&&lastLocation!==current){workspaceTrail.push(lastLocation);if(workspaceTrail.length>80)workspaceTrail.shift();}
-  lastLocation=current;
+  if(!navigationScope || navigationScope!==personalKey('navigation'))return;
+  const loc=workspaceLocation(), key=JSON.stringify(loc);
+  if(key!==locationKey){
+    if(locationKey)navigationDepth++;
+    writeNavigation(locationKey?'pushState':'replaceState',loc);
+    locationKey=key;
+  }
   let button=$('workspace-back');
   if(!button){
-    button=document.createElement('button');button.type='button';button.id='workspace-back';button.className='tiny-btn';button.textContent='← Back';button.setAttribute('aria-label','Go back');$('breadcrumb-current').parentElement.prepend(button);
+    button=document.createElement('button');button.type='button';button.id='workspace-back';
+    button.className='button secondary small';button.textContent='← Back';button.setAttribute('aria-label','Go back');
+    const breadcrumb=$('breadcrumb-current').parentElement;
+    breadcrumb.before(button);
+    breadcrumb.style.marginRight='auto';
   }
-  button.disabled=!workspaceTrail.length;
+  button.disabled=!navigationDepth && state.page==='overview';
 }
 function workspaceBack(){
-  const previous=workspaceTrail.pop();if(!previous)return;
-  const loc=JSON.parse(previous);state.page=loc.page;
-  if(loc.page==='tasks')boardView=loc.view;
-  if(loc.page==='analysis'){const a=analysisDraft();if(loc.entry)labEntry.set(a,loc.entry);else labEntry.delete(a);labPanes.set(a,loc.pane);}
-  if(loc.page==='files'){
-    const l=libraryState();Object.assign(l,{project:loc.project,collection:loc.collection,browseFiles:loc.browse,unfiled:loc.unfiled});state.libPhaseFilter=loc.phase;
-  }
-  lastLocation=previous;connectLive();render();window.scrollTo(0,0);
+  if(navigationDepth)history.back();else if(state.page!=='overview')goto('overview');
 }
+window.addEventListener('popstate',()=>{
+  if(!state.user || navigationScope!==personalKey('navigation'))return;
+  const entry=history.state?.researchflow;
+  const saved=entry?.scope===navigationScope?entry:null;
+  document.querySelectorAll('dialog[open]').forEach(d=>d.close());
+  navigationDepth=saved?.depth||0;
+  applyLocation(saved?.loc);locationKey='';
+  render();connectLive();window.scrollTo(0,0);
+});
+window.addEventListener('pagehide',()=>{
+  if(state.user && navigationScope===personalKey('navigation'))writeNavigation('replaceState',workspaceLocation(),openDialogs());
+});
+function labelDialogBack(dialog){
+  const close=dialog.querySelector('.dialog-top [data-close-dialog],.dialog-top form[method="dialog"] button,.dialog-top #task-files-close,header [data-lib-action="close"],button[aria-label="Close search"]');
+  if(!close)return;
+  close.textContent='← Back';close.setAttribute('aria-label','Back to previous view');
+  close.classList.remove('icon-button');close.classList.add('tiny-btn');
+  close.style.whiteSpace='nowrap';
+}
+new MutationObserver(changes=>{
+  for(const change of changes)if(change.target.matches('dialog[open]'))labelDialogBack(change.target);
+}).observe(document.body,{subtree:true,attributes:true,attributeFilter:['open']});
 document.addEventListener('click',e=>{if(e.target.closest('#workspace-back'))workspaceBack();});
 function render() {
   if (!state.user) return;
@@ -900,6 +982,7 @@ function libPreview(f){
   <fieldset><legend>Collections</legend>${libNames().map(n=>`<label><input type="checkbox" name="collection" value="${esc(n)}" ${fileCollections(f).includes(n)?'checked':''}> ${esc(n)}</label>`).join('')}</fieldset>
   ${w?'<button class="button solid">Save changes</button>':''}</fieldset></form>
   <footer><button class="button solid" data-open-review="${f.id}">✧ Analyze</button> <button class="button secondary" data-download="${f.id}">Download</button></footer>`,true);
+  dlg.dataset.previewId=f.id;
   dlg.querySelector('[data-open-review]').addEventListener('click',()=>dlg.close());
   dlg.querySelector('form').onsubmit=async e=>{
     e.preventDefault();const form=e.target,values=new FormData(form),tags=[...new Set(values.get('tags').split(',').map(x=>x.trim()).filter(Boolean))];
@@ -1310,11 +1393,14 @@ const notebookCSS=document.createElement('style');notebookCSS.textContent=`.nb-w
 @container(max-width:650px){.nb-bar,.nb-meta{grid-template-columns:1fr 1fr}.nb-meta label:first-child,.nb-search{grid-column:1/-1}.nb-card{padding:14px}.nb-status{margin-left:0}}
 @container(max-width:380px){.nb-bar,.nb-meta{grid-template-columns:1fr}.nb-header{gap:8px}.nb-card footer{gap:4px}}
 `;document.head.append(notebookCSS);
-function notesPage(){
+function initializeNotebook(){
   if(notebookWorkspace!==state.workspace.id){
     draftPage=newDraft();notebookWorkspace=state.workspace.id;
     Object.assign(notebookView,{open:false,query:'',type:'',source:'',expanded:new Set()});
   }
+ }
+function notesPage(){
+  initializeNotebook();
   const writable=state.workspace.role!=='viewer',open=writable&&notebookView.open;
   const files=state.data.files.filter(f=>state.data.notes.some(n=>noteSources(n).includes(f.id)));
   queueMicrotask(decorateNotes);
