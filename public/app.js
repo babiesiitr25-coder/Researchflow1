@@ -105,6 +105,7 @@ async function reload({ quiet = false } = {}) {
     const firstNavigation=navigationScope!==personalKey('navigation');
     const initialScroll=firstNavigation?history.state?.researchflow?.scroll||0:0;
     const dialogs = initializeNavigation();
+    if(projectSpace.project&&!data.libraryProjects.includes(projectSpace.project)){chooseSpace();state.page='projects';}
     renderWorkspaceHeader();
     renderSidebar();
     render();
@@ -310,7 +311,7 @@ document.addEventListener('click',e=>{
     if(value==='files')Object.assign(libraryState(),{project:'',collection:'',browseFiles:true,unfiled:false});
     goto(value);
   }
-  if(action==='open')openProject(value);
+  if(action==='open'){el.closest('dialog')?.close();openProject(value);}
   if(action==='select')openProject(projectSpace.project,value);
   if(action==='resume'){const last=readPersonal('last-project',{});openProject(last.project,last.collection);}
   if(action==='overview')openProject(projectSpace.project);
@@ -2107,6 +2108,7 @@ document.addEventListener('click', async e => {
     return;
   }
   if (el.dataset.record) {
+    const fromSearch=el.closest('dialog')?.id==='find-records';
     const entry=history.state?.researchflow;
     if(entry)writeNavigation('replaceState',workspaceLocation(),openDialogs());
     el.closest('dialog')?.close();
@@ -2116,13 +2118,17 @@ document.addEventListener('click', async e => {
     $('find-records')?.close();
     if (el.dataset.record === 'task') {
       const task=taskById(id);
-      if(task?.project&&task.project!==projectSpace.project)chooseSpace(task.project,taskCollection(task));
+      if(task&&(task.project!==projectSpace.project||(projectSpace.collection&&taskCollection(task)!==projectSpace.collection)))chooseSpace(task.project||'',task.project?taskCollection(task):'');
       goto('tasks');openTask(task);
     } else if (el.dataset.record === 'file') {
+      const file=state.data.files.find(f=>f.id===id);
+      if(fromSearch&&!projectMaterials(file)){const name=fileOrganization(file).projects?.[0]||'';chooseSpace(name,name?fileCollections(file)[0]||'':'');}
       state.activeReviewFileId = id;
       goto('files');
       libPreview(state.data.files.find(f=>f.id===id));
     } else {
+      const note=state.data.notes.find(n=>n.id===id);
+      if(fromSearch&&!projectNote(note))chooseSpace(note.project||'',note.collection||'');
       goto('notes');
       Object.assign(notebookView,{query:'',type:'',source:''});notebookView.expanded.add(id);render();$('note-' + id)?.focus();
     }
@@ -2497,7 +2503,7 @@ function connectLive(){
     activeWorkspace=w; dependencyStart=null;selectedTasks.clear(); undoStack=[];redoStack=[];state.messages=[];state.pendingActions=[];
   }
   const task=$('task-dialog').open && taskById($('task-form').elements.id.value);
-  const view=task?'Editing '+task.title:state.page==='notes'&&notebookView.open&&draftPage?.id?'Editing notebook page '+draftPage.id:({tasks:'Task board',notes:'Research notebook',files:'Research library',analysis:'Data analysis',activity:'Activity timeline',agent:'AI agent',overview:'Overview',team:'Team'}[state.page]);
+  const view=task?'Editing '+task.title:state.page==='notes'&&notebookView.open&&draftPage?.id?'Editing notebook page '+draftPage.id:({home:'Home',projects:'Projects',project:projectSpace.project,mine:'My work',writing:'Writing',qualitative:'Qualitative analysis',tasks:'Tasks',notes:'Research notebook',files:'Research library',analysis:'Data analysis',activity:'Activity timeline',agent:'AI agent',overview:'Overview',team:'Team'}[state.page]);
   const key=w+'|'+view;
   if(key===liveKey){showPresence(nearby);return;}
   closeLive();liveKey=key;
@@ -2847,7 +2853,7 @@ function downloadText(filename,body,type){
   const a=document.createElement('a');a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function exportReport(format){
-  const rows=state.page==='tasks'?filteredTasks().filter(t=>!selectedTasks.size||selectedTasks.has(t.id)):state.data.tasks;
+  const rows=['tasks','mine'].includes(state.page)?filteredTasks().filter(t=>!selectedTasks.size||selectedTasks.has(t.id)):state.data.tasks;
   if(format==='PDF'){window.print();return;}
   if(format==='BibTeX'){downloadText('references.bib',state.data.files.map(buildBibtexFallback).join('\n\n'),'text/plain');return;}
   if(format==='Markdown'){downloadText('research-report.md','# '+state.workspace.name+'\n\n'+rows.map(t=>'- ['+(t.status==='Done'?'x':' ')+'] '+t.title+' — '+t.phase+' · '+t.status+' · '+(t.due_date||'Unscheduled')).join('\n'),'text/markdown');return;}
@@ -2924,15 +2930,16 @@ document.addEventListener('click',async e=>{
 document.addEventListener('input',e=>{
   if(e.target.id!=='find-query')return;
   const term=e.target.value.toLowerCase();
-  const commands={create:'Create a task',overview:'Overview',tasks:'Task board',files:'Research library',notes:'Research notebook',agent:'Ask the AI research agent',analysis:'Data analysis',activity:'Activity timeline',team:'Team'};
+  const commands={projects:'Projects',mine:'My work',home:'Home',create:'Create a task',overview:'Overview',tasks:'Task board',files:'Research library',notes:'Research notebook',agent:'Ask the AI research agent',analysis:'Data analysis',activity:'Activity timeline',team:'Team'};
   $('find-results').insertAdjacentHTML('afterbegin',Object.entries(commands).filter(([,v])=>v.toLowerCase().includes(term)).map(([k,v])=>'<button class="tiny-btn" data-command="'+k+'">'+v+'</button>').join(' '));
 });
 document.addEventListener('input',e=>{
   if(e.target.id!=='find-query')return;
   const term=e.target.value.trim().toLowerCase();
+  const matches=(state.data.libraryProjects||[]).filter(p=>term&&p.toLowerCase().includes(term)).map(p=>spaceButton('open',p,p));
   const workspaceButtons=state.workspaces.filter(w=>w.id!==state.workspace.id&&('switch '+w.name).toLowerCase().includes(term)).map(w=>'<button class="tiny-btn" data-switch-workspace="'+w.id+'">Switch to '+esc(w.name)+'</button>');
   const assignments=term.startsWith('assign')?state.data.tasks.filter(t=>t.title.toLowerCase().includes(term.slice(6).trim())).slice(0,10).map(t=>'<button class="tiny-btn" data-assign-task="'+t.id+'">Assign '+esc(t.title)+'</button>'):[];
-  $('find-results').insertAdjacentHTML('beforeend',workspaceButtons.concat(assignments,term?['<button class="tiny-btn" data-agent-query>Ask research agent</button>']:[]).join(' '));
+  $('find-results').insertAdjacentHTML('beforeend',matches.concat(workspaceButtons,assignments,term?['<button class="tiny-btn" data-agent-query>Ask research agent</button>']:[]).join(' '));
 });
 document.addEventListener('keydown',e=>{
   if(!state.user)return;
@@ -3853,10 +3860,10 @@ document.addEventListener('click',e=>{
     $('sheet-grid').innerHTML=sheetCells(v);
   }catch(err){toast(err.message,true);}
 });
-function labLoadData(text,name,sourceId=0){
+function labLoadData(text,name,sourceId=0,open=false){
   if(text.length>8e6)throw Error('Select a dataset under 8 MB.');
   const d=analysisRows(text),a=analysisDraft();Object.assign(a,labDefault(),{csv:text,name,source:name,sourceId,title:name,y:Math.min(1,d.headers.length-1)});
-  delete a.pending;labDirty(a);labEntry.set(a,'work');render();
+  delete a.pending;labDirty(a);labEntry.set(a,'work');if(open)goto('analysis');else render();
 }
 function labRestore(obj){
   if(obj?.format!=='ResearchFlow analysis v2'||typeof obj.settings?.csv!=='string')throw Error('Unrecognised analysis snapshot.');
@@ -3882,7 +3889,7 @@ async function labOpen(file,id=0){
     labEntry.set(a,'work');labWorkbook={...w,owner:a,index:0,header:1,name:file.name,id};goto('analysis');toast('Choose the worksheet and header row, then use the sheet.');return;}
   const text=await file.text();if(analysisDraft()!==a)return;
   if(/\.analysis\.txt$/i.test(file.name)){labRestore(JSON.parse(text));labPersist(a,'Version saved to workspace');labEntry.set(a,'work');labWorkbook=null;goto('analysis');}
-  else{labWorkbook=null;goto('analysis');labLoadData(text,file.name,id);}
+  else{labWorkbook=null;labLoadData(text,file.name,id,true);}
 }
 async function labOpenId(id){
   const a=analysisDraft(),f=state.data.files.find(f=>f.id===Number(id));if(!f)throw Error('File unavailable in this workspace.');
@@ -3970,7 +3977,7 @@ document.addEventListener('change',async e=>{
 document.addEventListener('click',async e=>{
   const btn=e.target.closest('[data-lab-action],[data-lab-file]');if(!btn)return;btn.disabled=true;
   try{
-    if(btn.dataset.labFile){btn.closest('dialog')?.close();await labOpenId(btn.dataset.labFile);return;}
+    if(btn.dataset.labFile){const dialog=btn.closest('dialog');await labOpenId(btn.dataset.labFile);dialog?.close();return;}
     const a=analysisDraft(),act=btn.dataset.labAction,stem=labStem(a.name);
     if(act==='apply'){labLoadData($('lab-csv').value,'Edited dataset',a.sourceId);return;}
     if(act==='sheet'){const w=labWorkbook,index=+$('lab-sheet').value,header=+$('lab-header').value;
