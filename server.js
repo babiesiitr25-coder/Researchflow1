@@ -922,7 +922,7 @@ app.post('/api/library/manage', required, async (req,res,next)=>{
       let sql='SELECT id FROM research_files WHERE workspace_id=$1';
       const params=[ws];
       if(mode==='project'){
-        sql+=" AND (citation_meta->'library'->'projects' ? $2 OR citation_meta->'library'->'collections' ?| $3::text[])";
+        sql+=" AND (citation_meta->'library'->'projects' ? $2 OR (COALESCE(jsonb_array_length(citation_meta->'library'->'projects'),0)=0 AND citation_meta->'library'->'collections' ?| $3::text[]))";
         params.push(project,collections.filter(c=>c.project===project).map(c=>c.name));
       }
       if(mode==='selected'){sql+=' AND id=ANY($2::int[])';params.push(ids);}
@@ -1314,7 +1314,7 @@ app.post('/api/files', required, uploads.single('file'), async (req, res, next) 
     if (!req.file) return err(res, 'Choose a file');
     const wsId = req.workspaceId;
     const original = path.basename(req.file.originalname).slice(0, 240);
-    const allowed = /\.(pdf|docx|xlsx|csv|txt|md|json|inp|dat|log|sta|msg|odb|py|png|jpg|jpeg|zip)$/i;
+    const allowed = /\.(pdf|docx|xlsx|csv|txt|md|json|inp|dat|log|sta|msg|odb|py|png|jpg|jpeg|zip|tsv|mp3|wav|m4a|ogg|mp4|webm)$/i;
     if (!allowed.test(original)) return err(res, 'This file type is not supported');
     const phase = phases.includes(req.body?.project_phase) ? req.body.project_phase : 'Other';
 
