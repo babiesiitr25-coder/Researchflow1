@@ -457,7 +457,7 @@ function filteredTasks() {
 
 function tasksPage() {
   const total = state.data.tasks.length;
-  return `${pageHeading('WORK MANAGEMENT', 'Task board', 'Track the work in each project drive.', `<button class="button solid" data-new-task>＋ Create task</button>`)}<div class="card panel tb-panel"><label class="drive-picker">Project drive<select id="board-project" class="field">${projectOptions(projectFilter(),"All projects")}</select></label>${boardTools()}<div class="filter-bar"><div class="search-box"><input class="field" id="task-search" placeholder="Search tasks..." value="${esc(state.search)}" /></div><select class="field" id="status-filter" aria-label="Filter by status"><option value="All">All statuses</option>${statuses.map(s => `<option ${state.filter === s ? 'selected' : ''}>${s}</option>`).join('')}</select><select class="field" id="phase-filter" aria-label="Filter by phase"><option value="All">All phases</option>${phases.map(p => `<option ${state.phaseFilter === p ? 'selected' : ''}>${p}</option>`).join('')}</select></div><div class="panel-heading"><span>Research tasks <span class="muted small-text" id="task-count">(${filteredTasks().length} of ${total})</span></span></div><div id="task-table-target">${boardContent()}</div></div>`;
+  return `${pageHeading('WORK MANAGEMENT', 'Task board', 'Track the work in each project drive.', `<div class="task-create-actions">${state.workspace.role==='viewer'?'':'<button class="button secondary" data-new-group>New task group</button>'}<button class="button solid" data-new-task>＋ Create task</button></div>`)}<div class="card panel tb-panel"><label class="drive-picker">Project drive<select id="board-project" class="field">${projectOptions(projectFilter(),"All projects")}</select></label>${boardTools()}<div class="filter-bar"><div class="search-box"><input class="field" id="task-search" placeholder="Search tasks..." value="${esc(state.search)}" /></div><select class="field" id="status-filter" aria-label="Filter by status"><option value="All">All statuses</option>${statuses.map(s => `<option ${state.filter === s ? 'selected' : ''}>${s}</option>`).join('')}</select><select class="field" id="phase-filter" aria-label="Filter by phase"><option value="All">All phases</option>${phases.map(p => `<option ${state.phaseFilter === p ? 'selected' : ''}>${p}</option>`).join('')}</select></div><div class="panel-heading"><span>Research tasks <span class="muted small-text" id="task-count">(${filteredTasks().length} of ${total})</span></span></div><div id="task-table-target">${boardContent()}</div></div>`;
 }
 
 function agentPage() {
@@ -1578,7 +1578,8 @@ function attachTaskEditor(form) {
   pendingTaskFiles = [];
   form.dataset.savedBody = '';
   $('task-report-files')?.remove();
-  form.querySelector('.form-grid').insertAdjacentHTML('afterend', `
+  const grid=form.elements.phase.closest('.form-grid');
+  grid.insertAdjacentHTML('afterend', `
     <section id="task-report-files" class="report-files" aria-labelledby="report-files-title">
       <div><h3 id="report-files-title">Task files <small>Optional</small></h3>
       <p>Files are saved to Research Library and linked to this task when you save.</p></div>
@@ -1598,7 +1599,6 @@ function attachTaskEditor(form) {
     if (remove) { pendingTaskFiles.splice(Number(remove.dataset.dropPending), 1); updateTaskUpload(); }
   };
   form.elements.status.onchange = updateTaskUpload;
-  const grid = form.querySelector('.form-grid');
   grid.prepend(form.elements.status.closest('label'));
   const links = $('task-links');
   const tools = links.querySelector('.rf-detail');
@@ -1899,7 +1899,7 @@ document.addEventListener('submit', async e => {
       showApp();
       await reload();
     }
-    if (form.id === 'task-form') await createTask(form);
+    if (form === $('task-form')) await createTask(form);
     if (form.id === 'note-form') {
       const body=packNote(draftPage);
       if(body.length>10000)throw Error('This page exceeds the 10,000-character storage limit. Shorten the text or split it into two pages.');
@@ -2514,13 +2514,27 @@ function addGroupingFields(form,task){
   }
   form.elements.title.oninput=related;form.elements.project.onchange=related;
 }
-function openGroupDialog(template){
+function openGroupDialog(template,chooseTasks=false){
   const dialog=document.createElement('dialog');dialog.className='dialog';
   const builtins=[{name:'Numerical investigation',steps:['Simulation','Run record','Curves']},{name:'Interview study',steps:['Interview','Transcription','Analysis']}];
   const saved=readPersonal('task-templates',[]);
   const all=[...builtins,...saved];
-  dialog.innerHTML='<form class="dialog-inner"><h2>'+(template?'Apply a task template':'Move selected tasks')+'</h2><label>Project drive<select class="field" name="project">'+projectOptions(projectFilter(),'Unfiled')+'</select></label><label>Parent group<input class="field" name="group" maxlength="160" required placeholder="e.g. Fieldwork / Interviews"></label>'+(template?'<label>Template<select class="field" name="preset">'+all.map((x,i)=>'<option value="'+i+'">'+esc(x.name)+'</option>').join('')+'</select></label><label>Activities, one per line<textarea class="field" name="steps" rows="4"></textarea></label><label>Save as a reusable template (optional)<input name="saveName" class="field" maxlength="80"></label>':'')+'<p role="status"></p><div class="dialog-actions"><button type="button" class="button secondary">Cancel</button><button class="button solid">'+(template?'Create subtasks':'Move tasks')+'</button></div></form>';
+  dialog.innerHTML='<form class="dialog-inner"><h2>'+(template?'Apply a task template':chooseTasks?'New task group':'Move selected tasks')+'</h2><label>Project drive<select class="field" name="project">'+projectOptions(projectFilter(),'Unfiled')+'</select></label><label>Group name<input class="field" name="group" maxlength="160" required placeholder="e.g. Fieldwork / Interviews"></label>'+(template?'<label>Template<select class="field" name="preset">'+all.map((x,i)=>'<option value="'+i+'">'+esc(x.name)+'</option>').join('')+'</select></label><label>Activities, one per line<textarea class="field" name="steps" rows="4"></textarea></label><label>Save as a reusable template (optional)<input name="saveName" class="field" maxlength="80"></label>':'')+'<p role="status"></p><div class="dialog-actions"><button type="button" class="button secondary">Cancel</button><button class="button solid">'+(template?'Create subtasks':chooseTasks?'Create group':'Move tasks')+'</button></div></form>';
   document.body.append(dialog);const form=dialog.querySelector('form'),f=form.elements;
+  if(chooseTasks){
+    const picker=document.createElement('fieldset');
+    picker.className='group-task-picker';
+    form.querySelector('[role=status]').before(picker);
+    const showTasks=()=>{
+      const tasks=state.data.tasks.filter(t=>(t.project||'')===f.project.value);
+      picker.innerHTML='<legend>Choose existing tasks</legend>'+tasks.map(t=>
+        '<label><input type="checkbox" name="member" value="'+t.id+'"><span><strong>'+esc(t.title)+'</strong><small>'+esc([t.task_group,t.activity_type,t.status].filter(Boolean).join(' · '))+'</small></span></label>'
+      ).join('')+(tasks.length?'':'<p>This drive has no existing tasks.</p>');
+    };
+    f.project.onchange=showTasks;showTasks();
+    f.group.placeholder='e.g. Sensitivity analysis';
+    f.group.closest('label').insertAdjacentHTML('afterend','<small>Use a slash for a subgroup, e.g. Numerical Investigation / Sensitivity analysis.</small>');
+  }
   if(template){f.steps.value=all[0].steps.join('\n');f.preset.onchange=()=>{f.steps.value=all[Number(f.preset.value)].steps.join('\n');};}
   dialog.querySelector('[type=button]').onclick=()=>dialog.close();
   dialog.onclose=()=>dialog.remove();
@@ -2535,7 +2549,11 @@ function openGroupDialog(template){
         const name=f.saveName.value.trim();if(name)writePersonal('task-templates',[...saved.filter(x=>x.name!==name),{name,steps}]);
         await reload({quiet:true});toast('Template applied');
       }else{
-        await batch(state.data.tasks.filter(t=>selectedTasks.has(t.id)).map(t=>changeItem(t,{project,taskGroup:group})));
+        const ids=chooseTasks?new Set(new FormData(form).getAll('member').map(Number)):selectedTasks;
+        if(!ids.size)throw Error('Choose at least one task for this group.');
+        const moved=await batch(state.data.tasks.filter(t=>ids.has(t.id)).map(t=>changeItem(t,{project,taskGroup:group})));
+        if(!moved)throw Error('Tasks could not be moved. Check the board and retry.');
+        selectedTasks.clear();render();
       }
       dialog.close();
     }catch(error){dialog.querySelector('[role=status]').textContent=error.message;}finally{form.inert=false;}
@@ -2545,8 +2563,8 @@ document.addEventListener('change',e=>{
   if(e.target.id==='board-project'){writePersonal('task-project',e.target.value);selectedTasks.clear();render();}
 });
 document.addEventListener('click',e=>{
-  const b=e.target.closest('[data-group-tasks],[data-task-template]');
-  if(b&&state.workspace.role!=='viewer')openGroupDialog(b.hasAttribute('data-task-template'));
+  const b=e.target.closest('[data-group-tasks],[data-task-template],[data-new-group]');
+  if(b&&state.workspace.role!=='viewer')openGroupDialog(b.hasAttribute('data-task-template'),b.hasAttribute('data-new-group'));
 });
 
 function boardTools(){
@@ -2634,6 +2652,7 @@ async function batch(items,history='normal'){
     else {if(history==='redo')redoStack.pop();else redoStack=[];undoStack.push(inverse);}
     toast(history==='undo'?'Change undone':'Changes saved');
     const restore=document.createElement('button');restore.className='tiny-btn';restore.dataset.history=history==='undo'?'redo':'undo';restore.textContent=history==='undo'?'Redo':'Undo';$('toast').append(' ',restore);
+    return true;
   }catch(e){
     for(const i of inverse)for(const [k,v] of Object.entries(i.changes))taskById(i.id)[keys[k]||k]=v;
     toast(e.message,true);
@@ -4039,7 +4058,7 @@ enableDictation();
 
 const folderStyles=document.createElement('style');
 folderStyles.textContent=`
-.drive-picker{display:flex;align-items:center;gap:1rem;color:#38534d;font-weight:650;margin-bottom:1rem}.drive-picker select{width:auto;max-width:75%;font-weight:600}
+.task-create-actions{display:flex;flex-wrap:wrap;gap:.55rem}.group-task-picker{max-height:32vh;overflow:auto;border:1px solid #d9e3df;border-radius:.5rem;padding:.6rem}.group-task-picker label{display:flex;align-items:center;gap:.7rem;padding:.45rem}.group-task-picker input{width:auto}.group-task-picker small{display:block;color:#475c55}.drive-picker{display:flex;align-items:center;gap:1rem;color:#38534d;font-weight:650;margin-bottom:1rem}.drive-picker select{width:auto;max-width:75%;font-weight:600}
 .folder-tree{display:grid;gap:.6rem}.task-folder{border:1px solid #d9e3df;border-radius:.65rem;background:white}.task-folder>summary{cursor:pointer;display:flex;align-items:center;gap:.8rem;min-height:3.35rem;padding:.65rem 1rem;color:#193e36}.task-folder>summary:before{content:'▸';color:#527569}.task-folder[open]>summary:before{content:'▾'}.task-folder[open]>summary{background:#f0f6f3;border-radius:.65rem}.folder-meta{margin-left:auto;font-size:.84rem;color:#475c55}.task-folder progress{width:4rem;height:.42rem;accent-color:#28735d}.folder-body{padding:.55rem .75rem .55rem 1rem}.folder-body>.task-folder+.task-folder{margin-top:.4rem}.folder-task{display:grid;grid-template-columns:auto minmax(9rem,1fr) auto minmax(7rem,.4fr) auto;align-items:center;gap:.7rem;padding:.65rem .15rem;font-size:.88rem}.folder-task .text-link{text-align:left}.case-matrix td,.case-matrix th{vertical-align:top}.matrix-task{display:grid;gap:.3rem;background:white;border:1px solid #cfdfd8;color:#21483e;text-align:left;padding:.6rem;border-radius:.45rem;margin:.15rem 0;cursor:pointer}.matrix-task:hover,.task-folder summary:hover{background:#edf5f0}.similar-tasks{grid-column:1/-1;font-size:.875rem;color:#425e54}.similar-tasks:empty{display:none}.grouping-fields{margin-bottom:.7rem}
 @media(max-width:700px){.folder-task{grid-template-columns:auto 1fr auto}.folder-task>span:not([class]),.folder-task time{grid-column:2}.task-folder progress{display:none}.folder-body{padding:.4rem}.tb-views{flex-wrap:wrap}.folder-meta{font-size:.8rem}.drive-picker{flex-wrap:wrap}}
 `;
