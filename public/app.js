@@ -221,7 +221,7 @@ function workspaceLocation(){
 function applyLocation(loc) {
   if (!loc || !['overview','tasks','files','notes','analysis','activity','agent','team'].includes(loc.page)) loc={page:'overview'};
   state.page=loc.page;
-  if(loc.page==='tasks') boardView=['Board','Table','Schedule'].includes(loc.view)?loc.view:'Board';
+  if(loc.page==='tasks') boardView=readPersonal('board-layout',loc.view==='Board'?'Hierarchy':loc.view||'Hierarchy');
   if(loc.page==='analysis'){
     const a=analysisDraft();
     if(loc.entry) labEntry.set(a,loc.entry); else labEntry.delete(a);
@@ -438,7 +438,8 @@ function overviewPage() {
 }
 
 function filteredTasks() {
-  let arr = state.data.tasks;
+  const project=projectFilter();
+  let arr = project?state.data.tasks.filter(t=>t.project===project):state.data.tasks;
   if(state.quickFilter==='mine')arr=arr.filter(t=>t.assignee_id===state.user.id);
   if(state.quickFilter==='blocked')arr=arr.filter(t=>t.status==='Blocked');
   if(state.quickFilter==='due')arr=arr.filter(t=>t.status!=='Done'&&t.due_date&&t.due_date<=shiftDate(today(),3));
@@ -449,14 +450,14 @@ function filteredTasks() {
   if (state.phaseFilter !== 'All') arr = arr.filter(t => t.phase === state.phaseFilter);
   if (state.search)
     arr = arr.filter(t =>
-      [t.title, t.description, t.assignee_name, t.phase].join(' ').toLowerCase().includes(state.search.toLowerCase())
+      [t.title, t.description, t.assignee_name, t.phase, t.task_group, t.activity_type].join(' ').toLowerCase().includes(state.search.toLowerCase())
     );
   return arr;
 }
 
 function tasksPage() {
   const total = state.data.tasks.length;
-  return `${pageHeading('WORK MANAGEMENT', 'Task board', 'Organise reading, fieldwork, analysis and writing. Link each task to its sources.', `<button class="button solid" data-new-task>＋ Create task</button>`)}<div class="card panel tb-panel">${boardTools()}<div class="filter-bar"><div class="search-box"><input class="field" id="task-search" placeholder="Search tasks..." value="${esc(state.search)}" /></div><select class="field" id="status-filter" aria-label="Filter by status"><option value="All">All statuses</option>${statuses.map(s => `<option ${state.filter === s ? 'selected' : ''}>${s}</option>`).join('')}</select><select class="field" id="phase-filter" aria-label="Filter by phase"><option value="All">All phases</option>${phases.map(p => `<option ${state.phaseFilter === p ? 'selected' : ''}>${p}</option>`).join('')}</select></div><div class="panel-heading"><span>Research tasks <span class="muted small-text" id="task-count">(${filteredTasks().length} of ${total})</span></span></div><div id="task-table-target">${boardContent()}</div></div>`;
+  return `${pageHeading('WORK MANAGEMENT', 'Task board', 'Track the work in each project drive.', `<button class="button solid" data-new-task>＋ Create task</button>`)}<div class="card panel tb-panel"><label class="drive-picker">Project drive<select id="board-project" class="field">${projectOptions(projectFilter(),"All projects")}</select></label>${boardTools()}<div class="filter-bar"><div class="search-box"><input class="field" id="task-search" placeholder="Search tasks..." value="${esc(state.search)}" /></div><select class="field" id="status-filter" aria-label="Filter by status"><option value="All">All statuses</option>${statuses.map(s => `<option ${state.filter === s ? 'selected' : ''}>${s}</option>`).join('')}</select><select class="field" id="phase-filter" aria-label="Filter by phase"><option value="All">All phases</option>${phases.map(p => `<option ${state.phaseFilter === p ? 'selected' : ''}>${p}</option>`).join('')}</select></div><div class="panel-heading"><span>Research tasks <span class="muted small-text" id="task-count">(${filteredTasks().length} of ${total})</span></span></div><div id="task-table-target">${boardContent()}</div></div>`;
 }
 
 function agentPage() {
@@ -1651,6 +1652,7 @@ function openTask(task = null) {
   f.elements.assigneeId.value = task?.assignee_id || '';
   if(task?.id) links.insertAdjacentHTML('afterbegin',taskFileButton(task));
   if(task?.id) links.insertAdjacentHTML('beforeend',detailPanel(task));
+  addGroupingFields(f,task);
   attachTaskEditor(f);
   dlg.showModal();
   connectLive();
@@ -1665,6 +1667,7 @@ async function createTask(form) {
       remove: [...form.querySelectorAll('[data-source-id]:not(:checked)')].filter(i => i.dataset.original === 'true').map(i => Number(i.dataset.sourceId))
     },
     revision: id ? Number(form.dataset.revision) : undefined,
+    project:data.project||null,taskGroup:data.taskGroup||'',activityType:data.activityType||'',
     title: data.title,
     description: data.description,
     phase: data.phase,
@@ -2322,7 +2325,7 @@ drop.addEventListener('drop', e => {
 });
 
 
-let boardView='Board', selectedTasks=new Set(), undoStack=[],redoStack=[],activeWorkspace=null;
+let boardView='Hierarchy', selectedTasks=new Set(), undoStack=[],redoStack=[],activeWorkspace=null;
 let live=null, liveKey='', liveTimer, busyMutation=false;
 const taskById=id=>state.data.tasks.find(t=>t.id===Number(id));
 const localDay=d=>new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10);
@@ -2434,15 +2437,127 @@ $('task-file-list').onclick = event => {
   });
 };
 
+function projectFilter(){
+  const list=state.data.libraryProjects||[];
+  const saved=readPersonal('task-project',list.length===1?list[0]:'');
+  return list.includes(saved)?saved:'';
+}
+function projectOptions(value,empty){
+  return '<option value="">'+empty+'</option>'+(state.data.libraryProjects||[]).map(p=>'<option '+(p===value?'selected':'')+'>'+esc(p)+'</option>').join('');
+}
+function taskPath(task){
+  return (task.task_group||'').split('/').map(s=>s.trim()).filter(Boolean);
+}
+function treeRows(rows) {
+  if(!rows.length)return '<p class="tb-empty">No tasks match these filters.</p>';
+  const roots=new Map();
+  for(const t of rows){
+    const labels=[...(projectFilter()?[]:[t.project||'Unfiled tasks']),...taskPath(t)];
+    if(!taskPath(t).length) labels.push('Ungrouped');
+    let branch=roots,node;
+    for(const name of labels){
+      if(!branch.has(name))branch.set(name,{tasks:[],children:new Map(),leaves:[]});
+      node=branch.get(name);node.tasks.push(t);branch=node.children;
+    }
+    node.leaves.push(t);
+  }
+  const prefs=readPersonal('task-folds',{});
+  function folder(name,items,key,defaultOpen,body) {
+    const done=items.filter(t=>t.status==='Done').length;
+    const blocked=items.filter(t=>t.status==='Blocked').length;
+    return '<details class="task-folder" data-folder="'+esc(key)+'" '+((prefs[key]??defaultOpen)?'open':'')+'><summary><strong>'+esc(name)+'</strong><span class="folder-meta">'+(blocked?blocked+' blocked · ':'')+done+'/'+items.length+' done</span><progress value="'+done+'" max="'+items.length+'" aria-label="Completed tasks"></progress></summary><div class="folder-body">'+body+'</div></details>';
+  }
+  function branches(map,path){
+    return [...map].sort(([a],[b])=>a.localeCompare(b)).map(([name,node])=>{
+      const trail=[...path,name],key=JSON.stringify(trail);
+      let body=branches(node.children,trail);
+      for(const status of ['Active','Blocked','Done']){
+        const tasks=node.leaves.filter(t=>status==='Active'?!['Done','Blocked'].includes(t.status):t.status===status);
+        if(!tasks.length)continue;
+        const cards=tasks.map(t=>'<div class="folder-task">'+pick(t)+'<button class="text-link" data-edit="'+t.id+'">'+esc(t.title)+'</button>'+statusPill(t.status)+'<span>'+esc(t.assignee_name||'Unassigned')+'</span><time>'+esc(t.due_date?shortDate(t.due_date+'T12:00:00'):'')+'</time></div>').join('');
+        body+=status==='Active'?cards:folder(status,tasks,JSON.stringify([...trail,null,status]),false,cards);
+      }
+      return folder(name,node.tasks,key,!!state.search,body);
+    }).join('');
+  }
+  return '<div class="folder-tree">'+branches(roots,[projectFilter()])+'</div>';
+}
+function matrixRows(rows){
+  const groups=new Map(),stages=new Set();
+  for(const t of rows){
+    const label=[projectFilter()?'':t.project,t.task_group||'Ungrouped'].filter(Boolean).join(' / ');
+    if(!groups.has(label))groups.set(label,new Map());
+    const stage=t.activity_type||'Other work',cells=groups.get(label);
+    stages.add(stage);if(!cells.has(stage))cells.set(stage,[]);cells.get(stage).push(t);
+  }
+  if(!rows.length)return '<p class="tb-empty">No tasks match these filters.</p>';
+  const columns=[...new Set(['Simulation','Run record','Curves',...stages])].filter(s=>stages.has(s));
+  return '<div class="task-table-wrap"><table class="task-table case-matrix"><thead><tr><th>Task group</th>'+columns.map(s=>'<th>'+esc(s)+'</th>').join('')+'</tr></thead><tbody>'+[...groups].sort(([a],[b])=>a.localeCompare(b)).map(([label,cells])=>'<tr><th>'+esc(label)+'</th>'+columns.map(s=>'<td>'+(cells.get(s)||[]).map(t=>'<button class="matrix-task" data-edit="'+t.id+'" title="'+esc(t.title)+'">'+esc(t.title)+statusPill(t.status)+'</button>').join('')+(!cells.has(s)?'—':'')+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+}
+document.addEventListener('toggle',e=>{
+  const key=e.target.dataset?.folder;
+  if(!key||!e.target.isConnected)return;
+  const folds=readPersonal('task-folds',{});folds[key]=e.target.open;writePersonal('task-folds',folds);
+},true);
+function addGroupingFields(form,task){
+  form.querySelector('.grouping-fields')?.remove();
+  const field=document.createElement('section');
+  field.className='grouping-fields form-grid';
+  field.innerHTML='<label>Project drive<select name="project" class="field">'+projectOptions(task?.id?task.project:projectFilter(),'Unfiled')+'</select></label><label>Task group<input class="field" name="taskGroup" list="known-task-groups" maxlength="160" placeholder="Numerical Investigation / Gaussian"></label><datalist id="known-task-groups">'+options([...new Set(state.data.tasks.map(t=>t.task_group).filter(Boolean))])+'</datalist><label>Matrix activity<input name="activityType" class="field" maxlength="80" placeholder="e.g. Simulation"></label><div class="similar-tasks" aria-live="polite"></div>';
+  form.elements.description.closest('label').before(field);
+  form.elements.taskGroup.value=task?.task_group||'';
+  form.elements.activityType.value=task?.activity_type||'';
+  function related(){
+    const words=form.elements.title.value.toLocaleLowerCase().match(/[\p{L}\p{N}]{3,}/gu)||[];
+    const matches=state.data.tasks.filter(t=>t.id!==task?.id&&(t.project||'')===form.elements.project.value&&words.some(w=>t.title.toLocaleLowerCase().includes(w))).slice(0,3);
+    field.querySelector('.similar-tasks').textContent=matches.length?'Related tasks: '+matches.map(t=>t.title+' ('+t.status+')').join(' · '):'';
+  }
+  form.elements.title.oninput=related;form.elements.project.onchange=related;
+}
+function openGroupDialog(template){
+  const dialog=document.createElement('dialog');dialog.className='dialog';
+  const builtins=[{name:'Numerical investigation',steps:['Simulation','Run record','Curves']},{name:'Interview study',steps:['Interview','Transcription','Analysis']}];
+  const saved=readPersonal('task-templates',[]);
+  const all=[...builtins,...saved];
+  dialog.innerHTML='<form class="dialog-inner"><h2>'+(template?'Apply a task template':'Move selected tasks')+'</h2><label>Project drive<select class="field" name="project">'+projectOptions(projectFilter(),'Unfiled')+'</select></label><label>Parent group<input class="field" name="group" maxlength="160" required placeholder="e.g. Fieldwork / Interviews"></label>'+(template?'<label>Template<select class="field" name="preset">'+all.map((x,i)=>'<option value="'+i+'">'+esc(x.name)+'</option>').join('')+'</select></label><label>Activities, one per line<textarea class="field" name="steps" rows="4"></textarea></label><label>Save as a reusable template (optional)<input name="saveName" class="field" maxlength="80"></label>':'')+'<p role="status"></p><div class="dialog-actions"><button type="button" class="button secondary">Cancel</button><button class="button solid">'+(template?'Create subtasks':'Move tasks')+'</button></div></form>';
+  document.body.append(dialog);const form=dialog.querySelector('form'),f=form.elements;
+  if(template){f.steps.value=all[0].steps.join('\n');f.preset.onchange=()=>{f.steps.value=all[Number(f.preset.value)].steps.join('\n');};}
+  dialog.querySelector('[type=button]').onclick=()=>dialog.close();
+  dialog.onclose=()=>dialog.remove();
+  form.onsubmit=async e=>{
+    e.preventDefault();if(form.inert)return;form.inert=true;
+    try{
+      const group=f.group.value.trim(),project=f.project.value||null;
+      if(!group)throw Error('Enter a group name.');
+      if(template){
+        const steps=f.steps.value.split('\n').map(s=>s.trim()).filter(Boolean);
+        await api('/board/template',{method:'POST',body:{group,project,steps}});
+        const name=f.saveName.value.trim();if(name)writePersonal('task-templates',[...saved.filter(x=>x.name!==name),{name,steps}]);
+        await reload({quiet:true});toast('Template applied');
+      }else{
+        await batch(state.data.tasks.filter(t=>selectedTasks.has(t.id)).map(t=>changeItem(t,{project,taskGroup:group})));
+      }
+      dialog.close();
+    }catch(error){dialog.querySelector('[role=status]').textContent=error.message;}finally{form.inert=false;}
+  };dialog.showModal();
+}
+document.addEventListener('change',e=>{
+  if(e.target.id==='board-project'){writePersonal('task-project',e.target.value);selectedTasks.clear();render();}
+});
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-group-tasks],[data-task-template]');
+  if(b&&state.workspace.role!=='viewer')openGroupDialog(b.hasAttribute('data-task-template'));
+});
+
 function boardTools(){
   const clear=dueFilter||assigneeFilter!==null||openOnly||state.quickFilter||state.search||state.filter!=='All'||state.phaseFilter!=='All';
-  const views=['Board','Table','Schedule'].map(v=>'<button aria-pressed="'+(boardView===v)+'" data-board="'+v+'">'+v+'</button>').join('');
+  const views=['Hierarchy','Board','Matrix','Table','Schedule'].map(v=>'<button aria-pressed="'+(boardView===v)+'" data-board="'+v+'">'+v+'</button>').join('');
   const filters=[['mine','My tasks'],['blocked','Blocked'],['due','Due soon / overdue']].map(([id,label])=>'<button class="tiny-btn" aria-pressed="'+(state.quickFilter===id)+'" data-quick-task="'+id+'">'+label+'</button>').join('');
-  return '<div class="tb-toolbar"><div class="tb-views" aria-label="Task view">'+views+'</div><div class="tb-filters">'+filters+(clear?'<button class="text-link" data-reset-board>Clear filters</button>':'')+'</div><details class="lib-menu"><summary aria-label="Board actions">⋯</summary><div><button data-history="undo" '+(!undoStack.length?'disabled':'')+'>Undo</button><button data-history="redo" '+(!redoStack.length?'disabled':'')+'>Redo</button><button data-export="CSV">Export CSV</button></div></details></div><div id="bulk-tools">'+bulkTools()+'</div>';
+  return '<div class="tb-toolbar"><div class="tb-views" aria-label="Task view">'+views+'</div><div class="tb-filters">'+filters+(clear?'<button class="text-link" data-reset-board>Clear filters</button>':'')+'</div><details class="lib-menu"><summary aria-label="Board actions">⋯</summary><div>'+(state.workspace.role!=='viewer'?'<button data-task-template>Apply task template</button>':'')+'<button data-history="undo"  '+(!undoStack.length?'disabled':'')+'>Undo</button><button data-history="redo" '+(!redoStack.length?'disabled':'')+'>Redo</button><button data-export="CSV">Export CSV</button></div></details></div><div id="bulk-tools">'+bulkTools()+'</div>';
 }
 function bulkTools(){
   if(!selectedTasks.size)return '';
-  return '<div class="rf-tools"><strong>'+selectedTasks.size+' selected</strong><label>Action <select id="batch-kind">'+options(['Set status','Assign','Research phase','Shift dates'])+'</select></label><span id="batch-options">'+bulkOptions('Set status')+'</span><button class="button solid" data-batch>Apply</button><button class="tiny-btn" data-clear-picks>Clear</button></div>';
+  return '<div class="rf-tools"><strong>'+selectedTasks.size+' selected</strong>'+(state.workspace.role!=='viewer'?'<button class="tiny-btn" data-group-tasks>Move to group</button>':'')+'<label>Action <select id="batch-kind">'+options(['Set status','Assign','Research phase','Shift dates'])+'</select></label><span id="batch-options">'+bulkOptions('Set status')+'</span><button class="button solid" data-batch>Apply</button><button class="tiny-btn" data-clear-picks>Clear</button></div>';
 }
 function bulkOptions(kind){
   if(kind==='Shift dates')return '<input id="batch-value" aria-label="Shift by days" type="number" value="1" min="-3650" max="3650">';
@@ -2451,15 +2566,17 @@ function bulkOptions(kind){
 function foldedLanes(){return new Set(readPersonal('folded-task-groups',['Done']));}
 function taskBoardRow(t){
   const writable=state.workspace.role!=='viewer';
-  const refs=(t.source_ids||[]).map(id=>recordLink('file',id)).join(' ')+relatedNotes('task_id',t.id);
+
   const due=t.due_date||'',late=due&&due<today()&&t.status!=='Done';
   const concurrent=due&&t.status!=='Done'?state.data.tasks.filter(x=>x.status!=='Done'&&x.due_date===due).length:0;
-  const blocker=t.status==='Blocked'&&t.description?'<small class="tb-blocker">'+esc(t.description.slice(0,100))+'</small>':'';
+
   const menu=writable?'<details class="lib-menu"><summary aria-label="Actions for '+esc(t.title)+'">⋯</summary><div><button data-edit="'+t.id+'">Edit task</button><label>Move to<select class="field" data-card-status="'+t.id+'">'+statuses.map(v=>'<option '+(t.status===v?'selected':'')+'>'+v+'</option>').join('')+'</select></label><button class="danger" data-delete-task="'+t.id+'">Delete task</button></div></details>':'';
-  return '<article class="tb-row" draggable="'+writable+'" data-drag="'+t.id+'">'+pick(t)+'<div class="tb-name"><button class="text-link" data-edit="'+t.id+'">'+esc(t.title)+'</button><small>'+esc(t.phase)+'</small>'+blocker+taskFileButton(t)+(refs?'<details><summary>Linked records</summary>'+refs+'</details>':'')+'</div><span class="tb-owner">'+esc(t.assignee_name||'Unassigned')+'</span>'+priorityPill(t.priority)+'<span class="tb-date '+(late?'late':'')+'" title="'+(concurrent>1?concurrent+' tasks due on this date':esc(due))+'">'+(late?'Overdue · ':'')+esc(due?shortDate(due+'T12:00:00'):'No due date')+'</span>'+menu+'</article>';
+  return '<article class="tb-row" draggable="'+writable+'" data-drag="'+t.id+'">'+pick(t)+'<div class="tb-name"><button class="text-link" data-edit="'+t.id+'">'+esc(t.title)+'</button></div><span class="tb-owner">'+esc(t.assignee_name||'Unassigned')+'</span>'+statusPill(t.status)+'<span class="tb-date '+(late?'late':'')+'" title="'+(concurrent>1?concurrent+' tasks due on this date':esc(due))+'">'+(late?'Overdue · ':'')+esc(due?shortDate(due+'T12:00:00'):'No due date')+'</span>'+menu+'</article>';
 }
 function boardContent(){
   const rows=filteredTasks();
+  if(boardView==='Hierarchy')return treeRows(rows);
+  if(boardView==='Matrix')return matrixRows(rows);
   if(boardView==='Table')return table(rows);
   if(boardView==='Schedule')return schedule(rows);
   const folded=foldedLanes(),write=state.workspace.role!=='viewer';
@@ -2492,7 +2609,7 @@ function detailPanel(t){
 async function batch(items,history='normal'){
   if(busyMutation||!items.length)return;
   busyMutation=true;
-  const inverse=[], keys={dueDate:'due_date',startDate:'start_date',assigneeId:'assignee_id'};
+  const inverse=[], keys={taskGroup:'task_group',activityType:'activity_type',dueDate:'due_date',startDate:'start_date',assigneeId:'assignee_id'};
   try {
     for(const i of items){
       const t=taskById(i.id);
@@ -2593,7 +2710,7 @@ document.addEventListener('click',async e=>{
       writePersonal('folded-task-groups',[...collapsed]);render();
       document.querySelector('[data-fold-lane="'+status+'"]')?.focus();
     }
-    if(d.board){boardView=d.board;render();}
+    if(d.board){boardView=d.board;writePersonal('board-layout',d.board);render();}
     if(d.export)exportReport(d.export);
     if(d.clearPicks!==undefined){selectedTasks.clear();render();}
     if(d.limit){const input=prompt('Maximum tasks in '+d.limit+' (0 for unlimited)',state.data.limits.find(l=>l.status===d.limit)?.capacity||0);if(input!==null){await api('/board/limit',{method:'POST',body:{status:d.limit,capacity:Number(input)}});await reload();}}
@@ -3919,3 +4036,11 @@ function enableDictation() {
   new MutationObserver(()=>{if(field && !field.isConnected)dismiss();}).observe(document.body,{childList:true,subtree:true});
 }
 enableDictation();
+
+const folderStyles=document.createElement('style');
+folderStyles.textContent=`
+.drive-picker{display:flex;align-items:center;gap:1rem;color:#38534d;font-weight:650;margin-bottom:1rem}.drive-picker select{width:auto;max-width:75%;font-weight:600}
+.folder-tree{display:grid;gap:.6rem}.task-folder{border:1px solid #d9e3df;border-radius:.65rem;background:white}.task-folder>summary{cursor:pointer;display:flex;align-items:center;gap:.8rem;min-height:3.35rem;padding:.65rem 1rem;color:#193e36}.task-folder>summary:before{content:'▸';color:#527569}.task-folder[open]>summary:before{content:'▾'}.task-folder[open]>summary{background:#f0f6f3;border-radius:.65rem}.folder-meta{margin-left:auto;font-size:.84rem;color:#475c55}.task-folder progress{width:4rem;height:.42rem;accent-color:#28735d}.folder-body{padding:.55rem .75rem .55rem 1rem}.folder-body>.task-folder+.task-folder{margin-top:.4rem}.folder-task{display:grid;grid-template-columns:auto minmax(9rem,1fr) auto minmax(7rem,.4fr) auto;align-items:center;gap:.7rem;padding:.65rem .15rem;font-size:.88rem}.folder-task .text-link{text-align:left}.case-matrix td,.case-matrix th{vertical-align:top}.matrix-task{display:grid;gap:.3rem;background:white;border:1px solid #cfdfd8;color:#21483e;text-align:left;padding:.6rem;border-radius:.45rem;margin:.15rem 0;cursor:pointer}.matrix-task:hover,.task-folder summary:hover{background:#edf5f0}.similar-tasks{grid-column:1/-1;font-size:.875rem;color:#425e54}.similar-tasks:empty{display:none}.grouping-fields{margin-bottom:.7rem}
+@media(max-width:700px){.folder-task{grid-template-columns:auto 1fr auto}.folder-task>span:not([class]),.folder-task time{grid-column:2}.task-folder progress{display:none}.folder-body{padding:.4rem}.tb-views{flex-wrap:wrap}.folder-meta{font-size:.8rem}.drive-picker{flex-wrap:wrap}}
+`;
+document.head.append(folderStyles);
