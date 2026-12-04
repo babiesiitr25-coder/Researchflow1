@@ -329,6 +329,33 @@ CREATE TRIGGER researchflow_task_guard BEFORE INSERT OR UPDATE ON tasks FOR EACH
       CREATE TRIGGER record_task_status_event AFTER INSERT OR UPDATE OF status ON tasks FOR EACH ROW EXECUTE FUNCTION record_task_status_event();
       INSERT INTO schema_migrations VALUES('003-workspace-roles-and-throughput')`);
   });
+  await transaction(async c => {
+    await c.query('SELECT pg_advisory_xact_lock(723,1)');
+    if ((await c.query("SELECT 1 FROM schema_migrations WHERE name='004-task-folders'")).rowCount) return;
+    await c.query(`ALTER TABLE tasks ADD COLUMN project varchar(80), ADD COLUMN task_group varchar(160) NOT NULL DEFAULT '',
+      ADD COLUMN activity_type varchar(80) NOT NULL DEFAULT '',
+      ADD FOREIGN KEY(workspace_id,project) REFERENCES library_projects(workspace_id,name) ON DELETE SET NULL (project)`);
+    // These IDs and titles were verified on the existing project board.
+    const project = 'Chai Intermittent Loading';
+    const cases = [
+      [2,'Haversine pulse','Haversine'], [3,'Triangular pulse','Triangular'],
+      [4,'Parabolic','Parabolic'], [5,'Gaussian','Gaussian'], [6,'Trapezoidal','Trapezoidal'],
+      [10,'Half_sine','Half-sine'], [15,'Triangular','Triangular','Run record'],
+      [16,'Parabolic','Parabolic','Run record'], [18,'Gaussian run','Gaussian','Run record'],
+      ...['Gaussian','Triangular','Parabolic','Trapezoidal','Haversine'].map((pulse,i) =>
+        [19+i,pulse+' Pore pressure and Settlement curve',pulse,'Curves']),
+      [9,'Literature Review',null,'Literature Review'], [14,'Validation using Muthing (2016)',null,'Validation'],
+      [17,'Generate graphs',null,'Comparative Analysis']
+    ];
+    for (const [id,title,pulse,stage] of cases) {
+      await c.query(`UPDATE tasks t SET project=p.name,task_group=$4,activity_type=$5
+        FROM library_projects p JOIN workspaces w ON w.id=p.workspace_id
+        WHERE t.workspace_id=p.workspace_id AND w.name='Geotechnical Research' AND p.name=$1
+        AND t.id=$2 AND lower(regexp_replace(trim(t.title),'[[:space:]]+',' ','g'))=lower($3)`,
+        [project,id,title,pulse?'Numerical Investigation / '+pulse:stage,pulse?(stage||'Simulation'):'']);
+    }
+    await c.query("INSERT INTO schema_migrations VALUES('004-task-folders')");
+  });
   const email = OWNER_EMAIL.trim().toLowerCase();
   const hash = await bcrypt.hash(OWNER_PASSWORD, 12);
   let ownerId;
@@ -750,6 +777,19 @@ function workspaceRoutes({ app, required, transaction, pool, activity, checkReco
     }
     return saved;
   });
+  post('board/template', async (c,req) => {
+    const {project,group,steps}=req.body;
+    if(project) await checkLibraryProject(c,req.workspaceId,project);
+    if(typeof group!=='string'||!group.trim()||group.length>160||!Array.isArray(steps)||!steps.length||steps.length>30||
+      steps.some(s=>typeof s!=='string'||!s.trim()||s.length>80)) throw invalid('Enter a group and 1–30 activity names');
+    for(const step of new Set(steps.map(s=>s.trim()))){
+      const args=[req.workspaceId,project||null,group.trim(),step,req.session.userId];
+      await c.query(`INSERT INTO tasks(workspace_id,project,task_group,activity_type,title,created_by)
+        SELECT $1::integer,$2::varchar,$3::varchar,$4::varchar,$4::varchar,$5::integer WHERE NOT EXISTS
+        (SELECT 1 FROM tasks WHERE workspace_id=$1 AND project IS NOT DISTINCT FROM $2 AND task_group=$3 AND activity_type=$4)`,args);
+    }
+    await activity(c,req.workspaceId,req.session.userId,'Applied task template to '+group.trim());
+  });
   post('board/limit',async(c,req)=>{
     const {status,capacity}=req.body;
     if(!statuses.includes(status)||!Number.isSafeInteger(capacity)||capacity<0) throw invalid('Invalid column limit');
@@ -947,6 +987,7 @@ app.get('/api/dashboard', required, async (req, res, next) => {
 
 // --- Tasks Routes ---
 const taskFields = {
+  project: 'project', taskGroup: 'task_group', activityType: 'activity_type',
   title: 'title',
   description: 'description',
   phase: 'phase',
@@ -961,6 +1002,13 @@ function normalTask(payload, partial = false) {
   const out = {};
   for (const [from, to] of Object.entries(taskFields)) {
     if (Object.hasOwn(payload, from)) out[to] = payload[from];
+  }
+  for (const [key,limit] of [['project',80],['task_group',160],['activity_type',80]]) {
+    if (!Object.hasOwn(out,key)) continue;
+    if (key==='project' && out[key]==null) continue;
+    if (typeof out[key]!=='string' || out[key].trim().length>limit) throw new Error('Invalid task grouping');
+    out[key]=out[key].trim();
+    if(key==='project' && !out[key]) out[key]=null;
   }
   if (!partial && (!clean(out.title) || clean(out.title).length > 180)) {
     throw new Error('Task title is required (maximum 180 characters)');
@@ -1016,9 +1064,9 @@ app.post('/api/tasks', required, async (req, res, next) => {
         if (!m.rowCount) throw new Error('Invalid assignee for this workspace');
       }
       const result = await c.query(
-        `INSERT INTO tasks(workspace_id,title,description,phase,status,priority,assignee_id,due_date,created_by)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-        [wsId, t.title, t.description || '', t.phase || 'Other', t.status || 'To do', t.priority || 'Medium', t.assignee_id || null, t.due_date || null, req.session.userId]
+        `INSERT INTO tasks(workspace_id,title,description,phase,status,priority,assignee_id,due_date,created_by,project,task_group,activity_type)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+        [wsId, t.title, t.description || '', t.phase || 'Other', t.status || 'To do', t.priority || 'Medium', t.assignee_id || null, t.due_date || null, req.session.userId,t.project||null,t.task_group||'',t.activity_type||'']
       );
       await updateSources(c, wsId, result.rows[0].id, req.body.sources);
       await activity(c, wsId, req.session.userId, `Created task: ${t.title}`, 'task', result.rows[0].id);
