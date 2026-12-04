@@ -785,7 +785,7 @@ function workspaceRoutes({ app, required, transaction, pool, activity, checkReco
     for(const step of new Set(steps.map(s=>s.trim()))){
       const args=[req.workspaceId,project||null,group.trim(),step,req.session.userId];
       await c.query(`INSERT INTO tasks(workspace_id,project,task_group,activity_type,title,created_by)
-        SELECT $1,$2,$3,$4,$4,$5 WHERE NOT EXISTS
+        SELECT $1::integer,$2::varchar,$3::varchar,$4::varchar,$4::varchar,$5::integer WHERE NOT EXISTS
         (SELECT 1 FROM tasks WHERE workspace_id=$1 AND project IS NOT DISTINCT FROM $2 AND task_group=$3 AND activity_type=$4)`,args);
     }
     await activity(c,req.workspaceId,req.session.userId,'Applied task template to '+group.trim());
