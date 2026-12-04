@@ -6,7 +6,7 @@ const state = {
   aiEnabled: false,
   authMode: 'login', // 'login' | 'register'
   data: { tasks: [], notes: [], files: [], activities: [], members: [], maxSeats: 10 },
-  page: 'overview',
+  page: 'projects',
   filter: 'All',
   phaseFilter: 'All',
   search: '',
@@ -57,6 +57,13 @@ const toast = (message, error = false) => {
 };
 
 async function api(path, { method = 'GET', body, form = false } = {}) {
+  if(method==='POST'&&projectSpace.project){
+    if(path==='/notes'||path==='/agent/apply'||path==='/agent/interpret')body={...body,...projectSpace};
+    if(path==='/agent/interpret')Object.assign(body,{materialIds:state.data.files.filter(projectMaterials).map(f=>f.id),noteIds:state.data.notes.filter(projectNote).map(n=>n.id)});
+    if(path==='/files'&&form&&!body.has('taskId')){
+      body.set('project',projectSpace.project);body.set('collection',projectSpace.collection);
+    }
+  }
   const opts = { method, credentials: 'same-origin', headers: {} };
   if (method !== 'GET' && state.csrf) opts.headers['X-CSRF-Token'] = state.csrf;
   if (body !== undefined) {
@@ -95,11 +102,14 @@ async function reload({ quiet = false } = {}) {
     if (state.activeReviewFileId && !validIds.has(state.activeReviewFileId)) {
       state.activeReviewFileId = null;
     }
+    const firstNavigation=navigationScope!==personalKey('navigation');
+    const initialScroll=firstNavigation?history.state?.researchflow?.scroll||0:0;
     const dialogs = initializeNavigation();
     renderWorkspaceHeader();
     renderSidebar();
     render();
     restoreDialogs(dialogs);
+    if(initialScroll)requestAnimationFrame(()=>window.scrollTo(0,initialScroll));
     connectLive();
     $('content').removeAttribute('aria-busy');
     $('sync-status').innerHTML = '<span class="online-dot"></span> Synced';
@@ -196,33 +206,148 @@ function showApp() {
   if (navigationScope === personalKey('navigation')) render();
 }
 
-function renderSidebar() {
-  const t = state.data.tasks;
-  const f = state.data.files;
-  $('sidebar-phases').innerHTML = phases
-    .map(p => {
-      const taskCount = t.filter(x => x.phase === p).length;
-      const fileCount = f.filter(x => (x.project_phase || 'Other') === p).length;
-      if (!taskCount && !fileCount) return '';
-      return `<div class="sidebar-phase" title="${taskCount} task(s), ${fileCount} file(s)"><span><span class="phase-dot"></span>${p}</span><span class="phase-count">${taskCount + fileCount}</span></div>`;
-    })
-    .join('');
+const projectSpace={project:'',collection:''};
+const projectTools=['Writing','Qualitative analysis','Data analysis'];
+const starters={'Start blank':[],'By theme':['Sources','Themes','Writing'],'By chapter':['Chapter 1','Chapter 2','Chapter 3'],'By study or experiment':['Study design','Modelling','Validation','Results'],'By work phase':['Literature Review','Investigation','Analysis','Manuscript']};
+const collectionLabel=name=>projectInfo().labels?.[name]||name;
+const taskCollection=t=>String(t.task_group||'').split(' / ')[0];
+const projectInfo=()=>state.data.projectDetails?.find(p=>p.name===projectSpace.project)||{};
+function projectCollections(project){
+  const settings=state.data.projectDetails?.find(p=>p.name===project);
+  return [...new Set([...(settings?.collections||[]),...(state.data.libraryCollections||[]).filter(c=>c.project===project).map(c=>c.name),
+    ...state.data.tasks.filter(t=>t.project===project).map(taskCollection),
+    ...state.data.files.filter(f=>fileOrganization(f).projects?.includes(project)).flatMap(fileCollections)].filter(Boolean))];
 }
+function projectMaterials(f){
+  const {project,collection}=projectSpace;
+  if(!project)return true;
+  if(projectFiles(f,project)&&(!collection||fileCollections(f).includes(collection)))return true;
+  return state.data.tasks.some(t=>t.project===project&&(!collection||taskCollection(t)===collection)&&t.attachment_ids?.includes(f.id));
+}
+function projectNote(n){
+  const {project,collection}=projectSpace;
+  if(!project)return true;
+  if(n.project)return n.project===project&&(!collection||n.collection===collection);
+  return state.data.tasks.some(t=>t.project===project&&(!collection||taskCollection(t)===collection)&&(n.task_id===t.id||n.task_ids?.includes(t.id)))||
+    state.data.files.some(f=>noteSources(n).includes(f.id)&&projectMaterials(f));
+}
+function spaceButton(action,label,value='',style='tiny-btn'){
+  return '<button type="button" class="'+style+'" data-space="'+action+'" data-value="'+esc(value)+'">'+esc(label)+'</button>';
+}
+function chooseSpace(project='',collection=''){
+  if(project!==projectSpace.project||collection!==projectSpace.collection){
+    Object.assign(projectSpace,{project,collection});resetBoardFilters();selectedTasks.clear();state.selectedFiles=[];
+    state.activeReviewFileId=null;state.libSearch='';state.libStatusFilter=state.libPhaseFilter='All';
+    state.messages=[];state.pendingActions=[];state.proposalId=null;
+    Object.assign(libraryState(),{project,collection,browseFiles:true,unfiled:false,tag:'',flags:new Set()});
+  }
+}
+function openProject(name,collection=''){
+  chooseSpace(name,collection);
+  writePersonal('recent-projects',[name,...readPersonal('recent-projects',[]).filter(p=>p!==name)].slice(0,10));
+  writePersonal('last-project',{project:name,collection});
+  goto('project');
+}
+const projectStyle=document.createElement('style');
+projectStyle.textContent=`
+.project-header{border-bottom:1px solid #cddbd7;padding:0 0 1rem;margin-bottom:1.5rem}.project-header h1{margin:.6rem auto .6rem 0}.project-line,.project-tabs{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap}.project-line h2{margin-right:auto}.project-header select{display:inline-block;width:auto;max-width:100%}.project-tabs{margin-top:1rem}.project-tabs .chosen{background:#124941;color:white}.project-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,225px),1fr));gap:.85rem}.project-card{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1.2rem;border:1px solid #d3dfda;border-radius:.7rem;background:white;text-align:left}.project-card small{display:block;color:#536963;margin-top:.45rem}.project-title{font:inherit;font-weight:650;color:#164e45;cursor:pointer}.project-card .project-title{background:none;border:0;padding:0;text-align:left}.project-form,.project-form fieldset{display:grid;gap:.8rem}.project-form .field{display:block;width:100%}.project-filters{margin:0 0 1rem}.project-filters summary,.tb-toolbar summary{cursor:pointer;font-weight:600}.tb-group h3{padding:.7rem 1rem;margin:0}.sidebar-phases .nav-link{white-space:normal;text-align:left}.sidebar-foot .nav-link{width:100%}
+`;document.head.append(projectStyle);
+function projectCards(names){
+  const pins=readPersonal('pinned-projects',[]);
+  return '<div class="project-grid">'+names.map(p=>'<article class="project-card"><div>'+spaceButton('open',p,p,'project-title')+
+    '<small>'+projectCollections(p).length+' collections · '+state.data.tasks.filter(t=>t.project===p).length+' tasks</small></div>'+
+    spaceButton('pin',pins.includes(p)?'Unpin':'Pin',p)+'</article>').join('')+'</div>';
+}
+function projectDirectory(){
+  const projects=state.data.libraryProjects||[],home=state.page==='home';
+  const last=readPersonal('last-project',{}),recent=readPersonal('recent-projects',[]).filter(p=>projects.includes(p));
+  const button=libWritable()?spaceButton('create',projects.length?'Create project':'Create your first project','','button solid'):'';
+  return pageHeading(state.workspace.name,home?'Home':'Projects',projects.length?'Open a study to work with its collections.':'Create your first project to bring your tasks, materials and notes together.',button)+
+    (home&&projects.includes(last.project)?'<section class="card panel"><h2>Continue working</h2>'+spaceButton('resume',[last.project,last.collection].filter(Boolean).join(' / '))+'</section>':'')+
+    (projects.length?'<h2>'+(home?'Recent projects':'All projects')+'</h2>'+projectCards(home?[...new Set([...recent,...projects])].slice(0,6):projects):'')+
+    (home?'<nav class="rf-tools">'+spaceButton('workspace','Workspace overview','overview')+spaceButton('workspace','Activity timeline','activity')+spaceButton('workspace','All notes','notes')+spaceButton('workspace','Analysis drafts','analysis')+'</nav>':'');
+}
+function projectHeader(){
+  const {project,collection}=projectSpace,info=projectInfo(),tabs=[['project','Overview'],['tasks','Tasks'],['files','Materials'],['notes','Notes']];
+  for(const [page,tool] of [['writing','Writing'],['qualitative','Qualitative analysis'],['analysis','Data analysis']])if(info.tools?.includes(tool))tabs.push([page,tool]);
+  return '<header class="project-header"><div>'+spaceButton('workspace','Projects','projects','text-link')+' / '+spaceButton('overview',project,'','text-link')+(collection?' / '+esc(collectionLabel(collection)):'')+
+    '</div><div class="project-line"><h1>'+esc(project)+'</h1>'+spaceButton('tab','Ask AI','agent')+(libWritable()?spaceButton('settings','Project settings'):'')+'</div>'+
+    '<label>Collection <select class="field" id="shared-collection"><option value="">All collections</option>'+projectCollections(project).map(n=>'<option value="'+esc(n)+'" '+(n===collection?'selected':'')+'>'+esc(collectionLabel(n))+'</option>').join('')+'</select></label>'+
+    '<nav class="project-tabs">'+tabs.map(([page,label])=>spaceButton('tab',label,page,'tiny-btn'+(page===state.page?' chosen':''))).join('')+'</nav></header>';
+}
+function projectOverview(){
+  const {project,collection}=projectSpace,info=projectInfo(),names=projectCollections(project);
+  const tasks=state.data.tasks.filter(t=>t.project===project&&(!collection||taskCollection(t)===collection));
+  const files=state.data.files.filter(projectMaterials),notes=state.data.notes.filter(projectNote);
+  const activity=state.data.activities.filter(a=>({task:tasks,file:files,note:notes}[a.record_kind]||[]).some(i=>i.id===a.record_id)).slice(0,6);
+  const upcoming=tasks.filter(t=>t.status!=='Done').sort((a,b)=>(a.due_date||'9999').localeCompare(b.due_date||'9999')).slice(0,6);
+  return '<section class="card panel">'+(info.objective?'<p>'+esc(info.objective)+'</p>':'')+'<div class="project-line"><h2>'+esc(collectionLabel(collection)||'Collections')+'</h2>'+(libWritable()?spaceButton('collection','Add collection'):'')+'</div>'+
+    (collection?'<p>'+tasks.length+' tasks · '+files.length+' materials · '+notes.length+' notes</p>'+files.slice(0,5).map(f=>recordLink('file',f.id)).join(' ')+notes.slice(0,5).map(n=>recordLink('note',n.id)).join(' '):
+    '<div class="project-grid">'+names.map(n=>spaceButton('select',collectionLabel(n),n,'project-card project-title')).join('')+'</div>'+(names.length?'':'<p>Add a collection for a theme, chapter, study or phase.</p>'))+'</section>'+
+    '<div class="two-col section-spacer"><section class="card panel"><h2>Upcoming work</h2>'+ (upcoming.map(t=>'<p>'+recordLink('task',t.id)+' '+esc(t.due_date||'')+'</p>').join('')||'<p>No upcoming tasks.</p>')+'</section>'+
+    '<section class="card panel"><h2>Recent activity</h2>'+(activity.length?activityRows(activity):'<p>No activity in this selection yet.</p>')+'</section></div>';
+}
+function projectForm(action){
+  const create=action==='create',add=action==='collection',info=projectInfo();
+  const form=libDialog(create?'Create project':add?'Add collection':'Project settings','<form class="project-form">'+
+    (create||add?'<label>'+(create?'What is your project called?':'Collection name')+'<input class="field" name="name" required maxlength="80" autofocus></label>':'')+
+    (create?'<label>How would you like to organize it?<select class="field" name="starter">'+options(Object.keys(starters))+'</select></label>':
+    add?'':'<fieldset><legend>Collection names</legend>'+projectCollections(projectSpace.project).map(n=>'<label>'+esc(n)+'<input class="field" data-label="'+esc(n)+'" value="'+esc(collectionLabel(n))+'" maxlength="80" required></label>').join('')+'</fieldset><label>Research question or objective<textarea class="field" name="objective" maxlength="2000">'+esc(info.objective)+'</textarea></label><fieldset><legend>Project tools</legend>'+projectTools.map(t=>'<label><input type="checkbox" name="tool" value="'+esc(t)+'" '+(info.tools?.includes(t)?'checked':'')+'> '+esc(t)+'</label>').join('')+'</fieldset>')+
+    '<p role="status"></p><button class="button solid">'+(create?'Create project':add?'Add collection':'Save settings')+'</button></form>').querySelector('form');
+  form.onsubmit=async e=>{
+    e.preventDefault();const values=new FormData(form),name=String(values.get('name')||'').trim(),project=create?name:projectSpace.project;
+    const body=create?{project,create:true,collections:starters[values.get('starter')]}:add?{project,collection:name}:{project,objective:values.get('objective'),tools:values.getAll('tool'),labels:Object.fromEntries([...form.querySelectorAll('[data-label]')].map(el=>[el.dataset.label,el.value.trim()]))};
+    form.inert=true;
+    try{await api('/project-settings',{method:'POST',body});form.closest('dialog').close();await reload();if(create||add)openProject(project,add?name:'');}
+    catch(error){form.querySelector('[role=status]').textContent=error.message;}finally{form.inert=false;}
+  };
+}
+document.addEventListener('click',e=>{
+  const el=e.target.closest('[data-space]');if(!el)return;
+  const {space:action,value}=el.dataset;
+  if(action==='workspace'){
+    chooseSpace();
+    if(value==='files')Object.assign(libraryState(),{project:'',collection:'',browseFiles:true,unfiled:false});
+    goto(value);
+  }
+  if(action==='open')openProject(value);
+  if(action==='select')openProject(projectSpace.project,value);
+  if(action==='resume'){const last=readPersonal('last-project',{});openProject(last.project,last.collection);}
+  if(action==='overview')openProject(projectSpace.project);
+  if(action==='tab')goto(value);
+  if(action==='pin'){const pins=readPersonal('pinned-projects',[]);writePersonal('pinned-projects',pins.includes(value)?pins.filter(p=>p!==value):[...pins,value]);renderSidebar();render();}
+  if(['create','collection','settings'].includes(action)&&libWritable())projectForm(action);
+});
+document.addEventListener('change',e=>{
+  if(e.target.id==='shared-collection'){chooseSpace(projectSpace.project,e.target.value);writePersonal('last-project',{...projectSpace});render();}
+});
 
+function renderSidebar(){
+  const nav=$('navigation'),pins=readPersonal('pinned-projects',[]);
+  nav.innerHTML=[['home','Home'],['projects','Projects'],['mine','My work'],['files','Library']].map(([page,label])=>spaceButton('workspace',label,page,'nav-link')).join('');
+  $('sidebar-phases').previousElementSibling.textContent='PINNED PROJECTS';
+  $('sidebar-phases').innerHTML=pins.filter(p=>state.data.libraryProjects?.includes(p)).map(p=>spaceButton('open',p,p,'nav-link')).join('');
+  document.querySelector('.sidebar-foot').innerHTML=spaceButton('workspace','Members & settings','team','nav-link');
+}
 let navigationScope = '', locationKey = '', navigationDepth = 0;
 function workspaceLocation(){
-  const page=state.page,loc={page};
-  if(page==='tasks')loc.view=boardView;
-  if(page==='notes') Object.assign(loc,{editor:notebookView.open,expanded:[...notebookView.expanded],note:draftPage?.id||0});
-  if(page==='analysis'){const a=analysisDraft();loc.entry=labEntry.get(a)||'';loc.pane=labPanes.get(a)||'Figure';}
+  const page=state.page,loc={page,space:{...projectSpace}};
+  if(['tasks','mine'].includes(page))Object.assign(loc,{view:boardView,filters:{search:state.search,filter:state.filter,phaseFilter:state.phaseFilter,quickFilter:state.quickFilter},assigneeFilter,dueFilter,openOnly});
+  if(['notes','writing'].includes(page)) Object.assign(loc,{editor:notebookView.open,expanded:[...notebookView.expanded],note:draftPage?.id||0});
+  if(['analysis','qualitative'].includes(page)){const a=analysisDraft();loc.entry=labEntry.get(a)||'';loc.pane=labPanes.get(a)||'Figure';}
   if(page==='files'){const l=libraryState();Object.assign(loc,{project:l.project,collection:l.collection,phase:state.libPhaseFilter,browse:!!l.browseFiles,unfiled:!!l.unfiled,review:state.activeReviewFileId});}
   return loc;
 }
 function applyLocation(loc) {
-  if (!loc || !['overview','tasks','files','notes','analysis','activity','agent','team'].includes(loc.page)) loc={page:'overview'};
+  if (!loc || !['home','projects','project','mine','writing','qualitative','overview','tasks','files','notes','analysis','activity','agent','team'].includes(loc.page)) loc={page:'projects'};
+  const saved=loc.space||{};
+  chooseSpace(state.data.libraryProjects?.includes(saved.project)?saved.project:'',saved.project?saved.collection||'':'');
+  if(!projectSpace.project&&loc.page==='project')loc={page:'projects'};
   state.page=loc.page;
-  if(loc.page==='tasks') boardView=readPersonal('board-layout',loc.view==='Board'?'Hierarchy':loc.view||'Hierarchy');
-  if(loc.page==='analysis'){
+  if(['tasks','mine'].includes(loc.page)){
+    boardView=loc.view||'List';Object.assign(state,loc.filters||{});assigneeFilter=loc.assigneeFilter??null;dueFilter=!!loc.dueFilter;openOnly=!!loc.openOnly;
+  }
+  if(['analysis','qualitative'].includes(loc.page)){
     const a=analysisDraft();
     if(loc.entry) labEntry.set(a,loc.entry); else labEntry.delete(a);
     labPanes.set(a,loc.pane||'Figure');
@@ -232,7 +357,7 @@ function applyLocation(loc) {
     state.libPhaseFilter=loc.phase||'All';
     state.activeReviewFileId=state.data.files.some(f=>f.id===loc.review)?loc.review:null;
   }
-  if(loc.page==='notes'){
+  if(['notes','writing'].includes(loc.page)){
     initializeNotebook();
     notebookView.expanded=new Set(loc.expanded||[]);
     notebookView.open=!!loc.editor;
@@ -269,12 +394,12 @@ function initializeNavigation(){
   const entry=history.state?.researchflow;
   const saved=entry?.scope===scope?entry:null;
   navigationDepth=saved?.depth||0;
-  applyLocation(saved?.loc);
+  applyLocation(saved?.loc?.space?saved.loc:null);
   locationKey='';
   return saved?.dialogs;
 }
 function writeNavigation(method,loc,dialogs=[]){
-  const entry={scope:navigationScope,loc,depth:navigationDepth,dialogs};
+  const entry={scope:navigationScope,loc,depth:navigationDepth,dialogs,scroll:method==='pushState'?0:window.scrollY};
   history[method]({...history.state,researchflow:entry},'');
 }
 function updateBack(){
@@ -305,8 +430,13 @@ window.addEventListener('popstate',()=>{
   document.querySelectorAll('dialog[open]').forEach(d=>d.close());
   navigationDepth=saved?.depth||0;
   applyLocation(saved?.loc);locationKey='';
-  render();connectLive();window.scrollTo(0,0);
+  render();connectLive();restoreDialogs(saved?.dialogs);requestAnimationFrame(()=>window.scrollTo(0,saved?.scroll||0));
 });
+window.addEventListener('scroll',()=>{
+  const entry=history.state?.researchflow;
+  if(entry&&entry.scope===navigationScope&&entry.scroll!==window.scrollY)
+    history.replaceState({...history.state,researchflow:{...entry,scroll:window.scrollY}},'');
+},{passive:true});
 window.addEventListener('pagehide',()=>{
   if(state.user && navigationScope===personalKey('navigation'))writeNavigation('replaceState',workspaceLocation(),openDialogs());
 });
@@ -327,7 +457,7 @@ document.addEventListener('click',e=>{if(e.target.closest('#workspace-back'))wor
 function render() {
   if (!state.user) return;
   document.querySelectorAll('[data-page]').forEach(b => b.classList.toggle('active', b.dataset.page === state.page));
-  const names = {
+  const names = {home:'Home',projects:'Projects',project:'Overview',mine:'My work',writing:'Writing',qualitative:'Qualitative analysis',
     overview: 'Overview',
     tasks: 'Task board',
     agent: 'AI research agent',
@@ -338,8 +468,11 @@ function render() {
     team: 'Team'
   };
   $('breadcrumb-current').textContent = names[state.page] || 'Overview';
-  $('content').innerHTML = (
+  document.querySelectorAll('#navigation .nav-link').forEach(b=>b.classList.toggle('active',b.dataset.value===(projectSpace.project?'projects':state.page)));
+  if(projectSpace.project)Object.assign(libraryState(),{project:projectSpace.project,collection:projectSpace.collection,browseFiles:true});
+  $('content').innerHTML = (projectSpace.project?projectHeader():'')+(
     {
+      home:projectDirectory,projects:projectDirectory,project:projectOverview,mine:tasksPage,writing:notesPage,qualitative:analysisPage,
       overview: overviewPage,
       tasks: tasksPage,
       agent: agentPage,
@@ -350,7 +483,7 @@ function render() {
       team: teamPage
     }[state.page] || overviewPage
   )();
-  if(state.page==='analysis') drawAnalysis();
+  if(['analysis','qualitative'].includes(state.page)) drawAnalysis();
   updateBack();
   if(state.workspace?.role==='viewer'){
     for(const el of $('content').querySelectorAll('[data-new-task],[data-delete-task],[data-delete-note],[data-delete-file],[data-complete],[data-member-role],[data-add-block],[data-card-status],[data-limit],[data-batch],#save-task,#confirm-actions,#browse-files,#import-reference,#note-form button[type=submit]'))el.disabled=true;
@@ -358,6 +491,8 @@ function render() {
 }
 
 function goto(page) {
+  if(page==='qualitative'){state.page=page;const a=analysisDraft();a.mode='Explore coded texts';labEntry.set(a,'work');}
+  if(['home','projects','mine','team'].includes(page))chooseSpace();
   state.page = page;
   connectLive();
   render();
@@ -440,7 +575,8 @@ function overviewPage() {
 function filteredTasks() {
   const project=projectFilter();
   let arr = project?state.data.tasks.filter(t=>t.project===project):state.data.tasks;
-  if(state.quickFilter==='mine')arr=arr.filter(t=>t.assignee_id===state.user.id);
+  if(projectSpace.collection)arr=arr.filter(t=>taskCollection(t)===projectSpace.collection);
+  if(state.page==='mine'||state.quickFilter==='mine')arr=arr.filter(t=>t.assignee_id===state.user.id);
   if(state.quickFilter==='blocked')arr=arr.filter(t=>t.status==='Blocked');
   if(state.quickFilter==='due')arr=arr.filter(t=>t.status!=='Done'&&t.due_date&&t.due_date<=shiftDate(today(),3));
   if(assigneeFilter!==null)arr=arr.filter(t=>(t.assignee_id||0)===assigneeFilter);
@@ -456,10 +592,10 @@ function filteredTasks() {
 }
 
 function tasksPage() {
-  const total = state.data.tasks.length;
-  return `${pageHeading('WORK MANAGEMENT', 'Task board', 'Track the work in each project drive.', `<div class="task-create-actions">${state.workspace.role==='viewer'?'':'<button class="button secondary" data-new-group>New task group</button>'}<button class="button solid" data-new-task>＋ Create task</button></div>`)}<div class="card panel tb-panel"><label class="drive-picker">Project drive<select id="board-project" class="field">${projectOptions(projectFilter(),"All projects")}</select></label>${boardTools()}<div class="filter-bar"><div class="search-box"><input class="field" id="task-search" placeholder="Search tasks..." value="${esc(state.search)}" /></div><select class="field" id="status-filter" aria-label="Filter by status"><option value="All">All statuses</option>${statuses.map(s => `<option ${state.filter === s ? 'selected' : ''}>${s}</option>`).join('')}</select><select class="field" id="phase-filter" aria-label="Filter by phase"><option value="All">All phases</option>${phases.map(p => `<option ${state.phaseFilter === p ? 'selected' : ''}>${p}</option>`).join('')}</select></div><div class="panel-heading"><span>Research tasks <span class="muted small-text" id="task-count">(${filteredTasks().length} of ${total})</span></span></div><div id="task-table-target">${boardContent()}</div></div>`;
+  const controls=boardTools();
+  return pageHeading('',state.page==='mine'?'My work':'Tasks',state.page==='mine'?'Your assignments across this workspace.':'',libWritable()?'<button class="button solid" data-new-task>Create task</button>':'')+
+    `<section class="card panel tb-panel">${controls}<details class="project-filters" ${state.search||state.filter!=='All'||state.phaseFilter!=='All'||state.quickFilter?'open':''}><summary>Filter</summary><div class="filter-bar"><div class="search-box"><input class="field" id="task-search" placeholder="Search tasks..." value="${esc(state.search)}" /></div><select class="field" id="status-filter" aria-label="Filter by status"><option value="All">All statuses</option>${statuses.map(s => `<option ${state.filter === s ? 'selected' : ''}>${s}</option>`).join('')}</select><select class="field" id="phase-filter" aria-label="Filter by phase"><option value="All">All phases</option>${phases.map(p => `<option ${state.phaseFilter === p ? 'selected' : ''}>${p}</option>`).join('')}</select></div>${['mine','blocked','due'].map((id,i)=>'<button class="tiny-btn" aria-pressed="'+(state.quickFilter===id)+'" data-quick-task="'+id+'">'+['Assigned to me','Blocked','Due soon'][i]+'</button>').join('')} <button data-reset-board class="text-link">Clear filters</button></details><p id="task-count">${filteredTasks().length} tasks</p><div id="task-table-target">${boardContent()}</div></section>`;
 }
-
 function agentPage() {
   const messages = state.messages.length
     ? state.messages
@@ -752,9 +888,12 @@ function libraryState() {
 const libWritable = () => state.workspace.role !== 'viewer';
 const fileOrganization = f => f.citation_meta?.library || {};
 const fileCollections = f => fileOrganization(f).collections || [];
-const libNames = () => [...new Set([...(state.data.libraryReset?[]:libDefaults),...(state.data.libraryCollections||[]).map(c=>c.name),...(state.data.libraryReset?[]:readPersonal('empty-collections',[])),...state.data.files.flatMap(fileCollections)])];
+const libNames = () => [...new Set([...projectCollections(projectSpace.project),...(state.data.libraryReset?[]:libDefaults),...(state.data.libraryCollections||[]).map(c=>c.name),...(state.data.libraryReset?[]:readPersonal('empty-collections',[])),...state.data.files.flatMap(fileCollections)])];
 const collectionProject = name => (state.data.libraryCollections||[]).find(c=>c.name===name)?.project || '';
-const projectFiles = (file,project) => (fileOrganization(file).projects||[]).includes(project)||fileCollections(file).some(name=>collectionProject(name)===project);
+const projectFiles = (file,project) => {
+  const projects=fileOrganization(file).projects||[];
+  return projects.length?projects.includes(project):fileCollections(file).some(name=>collectionProject(name)===project);
+};
 const writeOrganization = (kind,name,project) => api('/library/organization',{method:'POST',body:{kind,name,project}});
 const fileExt = f => f.original_name.split('.').pop().toLowerCase();
 const canCite = f => !/^(inp|dat|csv|xlsx?|odb|log|sta|msg|json|zip|py)$/.test(fileExt(f));
@@ -769,7 +908,7 @@ const libOptions=(items,chosen)=>items.map(s=>`<option ${s===chosen?'selected':'
 const libButton=(action,value,label,active=false)=>`<button type="button" class="lib-chip${active?' chosen':''}" data-lib-action="${action}" data-value="${esc(value)}" aria-pressed="${active}">${esc(label)}</button>`;
 function filteredFiles(){
   const l=libraryState();
-  const files=baseLibraryFilter().filter(f=>(!l.unfiled||!(state.data.libraryProjects||[]).some(p=>projectFiles(f,p)))&&(!l.project||projectFiles(f,l.project))&&(!l.collection||fileCollections(f).includes(l.collection))&&(!l.tag||f.tags?.includes(l.tag))&&[...l.flags].every(k=>libFlags[k](f)));
+  const files=baseLibraryFilter().filter(f=>projectSpace.project?projectMaterials(f)&&(!l.tag||f.tags?.includes(l.tag))&&[...l.flags].every(k=>libFlags[k](f)):(!l.unfiled||!(state.data.libraryProjects||[]).some(p=>projectFiles(f,p)))&&(!l.project||projectFiles(f,l.project))&&(!l.collection||fileCollections(f).includes(l.collection))&&(!l.tag||f.tags?.includes(l.tag))&&[...l.flags].every(k=>libFlags[k](f)));
   const modified=f=>Math.max(Date.parse(f.modified_at||f.created_at)||0,Date.parse(f.ai_review_data?.analyzed_at)||0);
   return files.sort((a,b)=>Number(libFlags.Pinned(b))-Number(libFlags.Pinned(a))||
     (l.sort===libSorts[1]?modified(b)-modified(a):l.sort===libSorts[2]?a.original_name.localeCompare(b.original_name):l.sort===libSorts[3]?b.bytes-a.bytes:l.sort===libSorts[4]?readingStatuses.indexOf(a.reading_status||'To Read')-readingStatuses.indexOf(b.reading_status||'To Read'):Date.parse(b.created_at)-Date.parse(a.created_at))||b.id-a.id);
@@ -828,7 +967,7 @@ function groupedLibrary(files){
 }
 function libActive(){
   const l=library;
-  const filters=[['collection',l.collection],['tag',l.tag],['search',state.libSearch],['phase',l.project||state.libPhaseFilter==='All'?'':state.libPhaseFilter],['status',state.libStatusFilter==='All'?'':state.libStatusFilter],...[...l.flags].map(k=>['flag',k])].filter(([,v])=>v);
+  const filters=[['collection',projectSpace.project?'':l.collection],['tag',l.tag],['search',state.libSearch],['phase',l.project||state.libPhaseFilter==='All'?'':state.libPhaseFilter],['status',state.libStatusFilter==='All'?'':state.libStatusFilter],...[...l.flags].map(k=>['flag',k])].filter(([,v])=>v);
   return filters.length?'<span>All files /</span> '+filters.map(([k,v])=>libButton('remove-'+k,v,v+' ×',true)).join(' ')+libButton('clear','','Clear all'):'';
 }
 function libBulk(){
@@ -866,7 +1005,7 @@ function projectNavigation(all){
     groups=group('Folders',populated)+group('Collections',libNames().filter(n=>collectionProject(n)===project).map(n=>location('folder','collection',n,n,contents.filter(f=>fileCollections(f).includes(n)).length)));
     if(emptyTopics.length)groups+='<details class="explorer-empty"><summary>Empty folders ('+emptyTopics.length+')</summary><div class="explorer-grid">'+emptyTopics.join('')+'</div></details>';
   }else{
-    groups=group('Project drives',projects.map(name=>location('drive','project',name,name,all.filter(f=>projectFiles(f,name)).length)));
+    groups=group('Projects',projects.map(name=>location('drive','project',name,name,all.filter(f=>projectFiles(f,name)).length)));
     shortcuts.push(location('folder','unfiled','','Unfiled files',all.filter(f=>!projects.some(name=>projectFiles(f,name))).length));
   }
   return path+'<div class="explorer-locations">'+groups+group('File locations',shortcuts)+'</div>';
@@ -931,18 +1070,18 @@ function filesPage(){
   for(const f of all)for(const t of new Set(f.tags||[]))freq.set(t,(freq.get(t)||0)+1);
   const top=[...freq].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).slice(0,7);
   const flag=k=>libButton('flag',k,k,l.flags.has(k));
-  const scoped=l.project?all.filter(f=>projectFiles(f,l.project)):all;
+  const scoped=projectSpace.project?all.filter(projectMaterials):l.project?all.filter(f=>projectFiles(f,l.project)):all;
   return `<section class="lib-shell card library-workbench explorer ${state.libSearch||l.flags.size||l.tag||state.libStatusFilter!=='All'?'explorer-filtered':''}"><header class="library-heading"><div>
-  <h1>Research library</h1>${libraryMetrics(scoped)}</div><div class="library-actions">
+  <h1>${projectSpace.project?'Materials':'Library'}</h1>${libraryMetrics(scoped)}</div><div class="library-actions">
   ${!l.project&&libWritable()?libButton('new-project','','+ New project'):''}
   ${l.project&&libWritable()?libButton('add-project-files','','Add from library'):''}
   ${libWritable()?'<details class="lib-filter-menu"><summary class="button solid">+ Add Research</summary><div class="lib-filter-panel library-add">':''}
-  ${libWritable() ? `<button id="browse-files" title="Upload research files up to 15 MiB each" class="button solid">+ Upload Files</button><input type="file" multiple hidden id="file-input" accept=".pdf,.docx,.xlsx,.csv,.txt,.md,.json,.inp,.dat,.log,.sta,.msg,.odb,.py,.png,.jpg,.jpeg,.zip">
+  ${libWritable() ? `<button id="browse-files" title="Upload research files up to 15 MiB each" class="button solid">+ Upload Files</button><input type="file" multiple hidden id="file-input" accept=".pdf,.docx,.xlsx,.csv,.tsv,.txt,.md,.json,.inp,.dat,.log,.sta,.msg,.odb,.py,.png,.jpg,.jpeg,.zip,.mp3,.wav,.m4a,.ogg,.mp4,.webm">
   <input id="source-identifier" class="field" aria-label="Import DOI / arXiv ID" placeholder="Import DOI / arXiv ID"><button class="button secondary" id="import-reference">Import</button>` : ''}${libWritable()?'</div></details>':''}${librarySettings(l.project)}</div></header>
   <div id="upload-feedback" role="status">${uploadFeedback()}</div>
-  ${projectNavigation(all)}
+  ${projectSpace.project?'':projectNavigation(all)}
   <div class="lib-searchline"><div class="lib-find"><input id="lib-search" class="field" type="search" autocomplete="off" aria-label="Search library" placeholder="Search files, tags, notes or authors   /" value="${esc(state.libSearch)}"><div id="lib-suggest"></div></div>
-  ${flag('Pinned')}<details class="lib-filter-menu"><summary>Filters</summary><div class="lib-filter-panel"><strong>Collections</strong><div class="lib-chips">${libButton('collection','','All collections',!l.collection)+libNames().filter(n=>!l.project||collectionProject(n)===l.project).map(n=>libButton('collection',n,n,l.collection===n)).join('')+(libWritable()?libButton('new','','+ New collection')+(l.project?libButton('move-in','','Move collection here'):''):'')}</div><strong>Reading status and phase</strong>  <select id="lib-status-filter" class="field" aria-label="Filter by reading status"><option value="All">All statuses</option>${libOptions(readingStatuses,state.libStatusFilter)}</select>
+  ${flag('Pinned')}<details class="lib-filter-menu"><summary>Filters</summary><div class="lib-filter-panel">${projectSpace.project?'':`<strong>Collections</strong><div class="lib-chips">${libButton('collection','','All collections',!l.collection)+libNames().filter(n=>!l.project||collectionProject(n)===l.project).map(n=>libButton('collection',n,n,l.collection===n)).join('')+(libWritable()?libButton('new','','+ New collection')+(l.project?libButton('move-in','','Move collection here'):''):'')}</div>`}<strong>Reading status and phase</strong>  <select id="lib-status-filter" class="field" aria-label="Filter by reading status"><option value="All">All statuses</option>${libOptions(readingStatuses,state.libStatusFilter)}</select>
   <select id="lib-phase-filter" class="field" aria-label="Filter by project phase"><option value="All">All phases</option>${libOptions(phases,state.libPhaseFilter)}</select>
   <div class="lib-chips">${top.map(([t])=>libButton('tag',t,'#'+t,l.tag===t)).join('')}${['Has Notes','Pinned','Unreviewed'].map(flag).join('')}</div>
   </div></details></div>
@@ -959,7 +1098,7 @@ function libSuggestions(){
   const fields={'File Name':f=>[f.original_name],'Tag':f=>f.tags||[],'Note content':f=>[f.user_notes],'Author':f=>[f.citation_meta?.authors]};
   box.innerHTML=Object.entries(fields).map(([label,get])=>{
     const matches=new Map();
-    for(const f of state.data.files)for(const item of get(f)){
+    for(const f of state.data.files.filter(projectMaterials))for(const item of get(f)){
       const value=String(item||''),index=value.toLowerCase().indexOf(q);
       if(index>=0&&!matches.has(value)&&matches.size<4)matches.set(value,{id:f.id,text:value.slice(Math.max(0,index-24),index+90)});
     }
@@ -985,7 +1124,8 @@ function libPreview(f){
   <label>Project phase<select class="field" name="phase">${libOptions(phases,f.project_phase||'Other')}</select></label>
   <fieldset><legend>Collections</legend>${libNames().map(n=>`<label><input type="checkbox" name="collection" value="${esc(n)}" ${fileCollections(f).includes(n)?'checked':''}> ${esc(n)}</label>`).join('')}</fieldset>
   ${w?'<button class="button solid">Save changes</button>':''}</fieldset></form>
-  <footer><button class="button solid" data-open-review="${f.id}">✧ Analyze</button> <button class="button secondary" data-download="${f.id}">Download</button></footer>`,true);
+  <p>Linked tasks ${state.data.tasks.filter(t=>t.source_ids?.includes(f.id)).map(t=>recordLink('task',t.id)).join(' ')||'—'}</p>
+  <footer><button class="tiny-btn" data-file-question="${f.id}">Ask AI</button> ${labFileButton(f)} <button class="button solid" data-open-review="${f.id}">✧ Analyze</button> <button class="button secondary" data-download="${f.id}">Download</button></footer>`,true);
   dlg.dataset.previewId=f.id;
   dlg.querySelector('[data-open-review]').addEventListener('click',()=>dlg.close());
   dlg.querySelector('form').onsubmit=async e=>{
@@ -1027,6 +1167,7 @@ document.addEventListener('click',async e=>{
   const f=state.data.files.find(f=>f.id===id);
   try{
     if(a==='close'){b.closest('dialog').close();return;}
+    if(a==='project'&&v){openProject(v);return;}
     if(a==='preview'){if(f)libPreview(f);return;}
     if(a==='pin'){b.disabled=true;await libPatch(id,{library:{pinned:!libFlags.Pinned(f)}});await reload({quiet:true});return;}
     if(a==='assign'||a==='phase'||a==='status'){
@@ -1042,9 +1183,7 @@ document.addEventListener('click',async e=>{
       libChoice('Add to project',projects,name=>libBatch(ids,id=>libPatch(id,{library:{addProject:name}})));
       return;
     }
-    if(a==='new-project'){
-      libChoice('New project',null,async name=>{await writeOrganization('project',name);l.browseFiles=l.unfiled=false;l.project=name;l.collection='';await reload({quiet:true});});return;
-    }
+    if(a==='new-project'){projectForm('create');return;}
     if(a==='new'){
       libChoice('New collection',null,async name=>{
         if(libNames().includes(name))throw Error('A collection with this name already exists. Choose Move collection here to change its project.');
@@ -1209,7 +1348,7 @@ body:has(.library-workbench) .sidebar{background:#111827}
 .library-workbench .lib-menu select{width:100%;max-width:none}.library-workbench .rf-display summary{font-size:.85rem}
 .library-workbench .lib-filter-panel{margin-top:0}.library-workbench .lib-menu[open]{z-index:8}
 .library-workbench .lib-menu>div{max-height:55vh;overflow:auto}
-/* Project drives, folders and file details */
+/* Projects, folders and file details */
 .explorer-path{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:16px 0;padding:9px 12px;border:1px solid #cad5dd;border-radius:5px;color:#274353;background:#f8fafc;font-size:.88rem}
 .explorer-path button{border:0;background:none;padding:2px;color:#17556a;font-weight:600}
 .explorer-section{margin:18px 0}.explorer-section h2{font-size:1rem;border-bottom:1px solid #d9e0e5;padding-bottom:7px;margin:0 0 8px}
@@ -1261,7 +1400,7 @@ function recordOptions(rows, field) {
 }
 
 let draftPage=null, notebookWorkspace=null, citationStyle='APA', rendererPromise;
-function newDraft(){return {id:0,revision:0,taskId:'',sourceId:'',blocks:[{type:'Text',value:''}]};}
+function newDraft(){return {type:state.page==='writing'?'Writing draft':'Research note',id:0,revision:0,taskId:'',sourceId:'',blocks:[{type:'Text',value:''}]};}
 function parseBlocks(body){
   if(!body)return [{type:'Text',value:''}];
   return body.split(/(\x60{3}[^\n]*\n[\s\S]*?\n\x60{3}|\$\$[\s\S]*?\$\$)/g).filter(Boolean).flatMap(part=>{
@@ -1329,7 +1468,7 @@ function blockEditor(b,i){
   }
   return '<section class="mini-tip" data-block-wrap="'+i+'"><div class="panel-heading">'+b.type+'<button type="button" class="text-link" data-remove-block="'+i+'">Remove</button></div>'+input+'</section>';
 }
-const notebookTypes=['Research note','Simulation log','Lab run','Experimental protocol','Close reading','Archival note','Interview note','Conceptual argument'];
+const notebookTypes=['Research note','Simulation log','Lab run','Experimental protocol','Close reading','Archival note','Interview note','Conceptual argument','Writing draft'];
 const reviewStates=['Unreviewed','In review','Reviewed','Verified'];
 const notebookView={open:false,query:'',type:'',source:'',expanded:new Set()};
 const noteOptions=(items,selected)=>items.map(item=>'<option '+(item===selected?'selected':'')+'>'+esc(item)+'</option>').join('');
@@ -1372,8 +1511,9 @@ function noteCard(n){
 }
 function notebookResults(){
   const {query,type,source}=notebookView,q=query.trim().toLowerCase();
-  const notes=state.data.notes.filter(n=>{
+  const notes=state.data.notes.filter(projectNote).filter(n=>{
     const m=unpackNote(n.body),ids=noteSources(n);
+    if(state.page==='writing'&&m.type!=='Writing draft')return false;
     return (!type||m.type===type||(type==='Science and engineering'&&notebookTypes.slice(1,4).includes(m.type))||(type==='Humanities and social sciences'&&notebookTypes.slice(4).includes(m.type)))&&(!source||ids.includes(Number(source)))&&
       (!q||[m.title,m.body,m.type,m.status,n.author_name,...state.data.files.filter(f=>ids.includes(f.id)).map(f=>f.original_name)].join(' ').toLowerCase().includes(q));
   }).sort((a,b)=>new Date(b.created_at)-new Date(a.created_at)||b.id-a.id);
@@ -1397,18 +1537,21 @@ const notebookCSS=document.createElement('style');notebookCSS.textContent=`.nb-w
 @container(max-width:650px){.nb-bar,.nb-meta{grid-template-columns:1fr 1fr}.nb-meta label:first-child,.nb-search{grid-column:1/-1}.nb-card{padding:14px}.nb-status{margin-left:0}}
 @container(max-width:380px){.nb-bar,.nb-meta{grid-template-columns:1fr}.nb-header{gap:8px}.nb-card footer{gap:4px}}
 `;document.head.append(notebookCSS);
+const notebookDrafts=new Map();
 function initializeNotebook(){
-  if(notebookWorkspace!==state.workspace.id){
-    draftPage=newDraft();notebookWorkspace=state.workspace.id;
+  const scope=JSON.stringify([state.user.id,state.workspace.id,projectSpace,state.page==='writing'?'writing':'notes']);
+  if(notebookWorkspace!==scope){
+    if(notebookWorkspace)notebookDrafts.set(notebookWorkspace,draftPage);
+    draftPage=notebookDrafts.get(scope)||newDraft();notebookWorkspace=scope;
     Object.assign(notebookView,{open:false,query:'',type:'',source:'',expanded:new Set()});
   }
  }
 function notesPage(){
   initializeNotebook();
   const writable=state.workspace.role!=='viewer',open=writable&&notebookView.open;
-  const files=state.data.files.filter(f=>state.data.notes.some(n=>noteSources(n).includes(f.id)));
+  const files=state.data.files.filter(f=>state.data.notes.filter(projectNote).some(n=>noteSources(n).includes(f.id)));
   queueMicrotask(decorateNotes);
-  return `<section class="nb-work"><header class="nb-header"><h1>Research notebook</h1>
+  return `<section class="nb-work"><header class="nb-header"><h1>${state.page==='writing'?'Writing drafts':'Research notebook'}</h1>
     ${writable?'<button class="button solid" id="nb-toggle" aria-expanded="'+open+'">'+(open?'Close editor':draftPage.dirty||draftPage.id||draftPage.title||draftPage.blocks.some(b=>b.value)?'Resume draft':'+ New notebook page')+'</button>':''}</header>
     ${open?noteComposer(draftPage):''}
     <div class="nb-bar"><label class="nb-search">Search entries<input class="field" id="nb-query" type="search" placeholder="Title, keyword, author or tag" value="${esc(notebookView.query)}"></label>
@@ -1630,8 +1773,10 @@ function openTask(task = null) {
   f.elements.id.value = task?.id || '';
   f.elements.title.value = task?.title || '';
   f.elements.description.value = task?.description || '';
-  f.elements.phase.innerHTML = phases.map(p => `<option>${esc(p)}</option>`).join('');
-  f.elements.phase.value = task?.phase || 'Planning';
+  f.elements.phase.innerHTML = phases.filter(p=>p!=='Other').map(p => `<option>${esc(p)}</option>`).join('');
+  f.elements.phase.querySelector('option[value="Other"]')?.remove();
+  f.elements.phase.add(new Option('Unspecified (optional)','Other'),0);
+  f.elements.phase.value = task?.phase || 'Other';
   $('task-links')?.remove();
   const links = document.createElement('section');
   links.id = 'task-links';
@@ -1639,7 +1784,7 @@ function openTask(task = null) {
   const original = task?.id ? task.source_ids || [] : [];
   const selected = task?.source_ids || [];
   links.innerHTML = `<details><summary>Library sources (${selected.length})</summary>
-    <div style="max-height:12rem;overflow:auto">${state.data.files.map(file => `<label style="display:flex;align-items:center;gap:8px"><input type="checkbox" data-source-id="${file.id}" data-original="${original.includes(file.id)}" ${selected.includes(file.id) ? 'checked' : ''}>${esc(file.original_name)}</label>`).join('') || 'Upload a source in the research library.'}</div></details>
+    <div style="max-height:12rem;overflow:auto">${state.data.files.filter(file=>!projectSpace.project||projectMaterials(file)||original.includes(file.id)).map(file => `<label style="display:flex;align-items:center;gap:8px"><input type="checkbox" data-source-id="${file.id}" data-original="${original.includes(file.id)}" ${selected.includes(file.id) ? 'checked' : ''}>${esc(file.original_name)}</label>`).join('') || 'Upload a source in the research library.'}</div></details>
     ${selected.map(id => recordLink('file',id)).join(' ')}
     ${task?.id ? relatedNotes('task_id',task.id) + recordHistory('task',task.id) : ''}`;
   f.querySelector('.dialog-actions').before(links);
@@ -1661,13 +1806,16 @@ function openTask(task = null) {
 async function createTask(form) {
   const data = Object.fromEntries(new FormData(form));
   const id = data.id;
+  const labels=state.data.projectDetails?.find(p=>p.name===data.project)?.labels||{};
+  const [base,...path]=String(data.taskGroup||'').split(' / ');
+  const group=[Object.keys(labels).find(k=>labels[k]===base)||base,...path].join(' / ');
   const body = {
     sources: {
       add: [...form.querySelectorAll('[data-source-id]:checked')].filter(i => i.dataset.original === 'false').map(i => Number(i.dataset.sourceId)),
       remove: [...form.querySelectorAll('[data-source-id]:not(:checked)')].filter(i => i.dataset.original === 'true').map(i => Number(i.dataset.sourceId))
     },
     revision: id ? Number(form.dataset.revision) : undefined,
-    project:data.project||null,taskGroup:data.taskGroup||'',activityType:data.activityType||'',
+    project:data.project||null,taskGroup:group,activityType:data.activityType||'',
     title: data.title,
     description: data.description,
     phase: data.phase,
@@ -1948,6 +2096,7 @@ document.addEventListener('submit', async e => {
 document.addEventListener('click', async e => {
   const el = e.target.closest('button');
   if (!el) return;
+  if(el.dataset.fileQuestion){el.closest('dialog')?.close();await handleAgent('Summarize this material and its relevance to the current research.',[Number(el.dataset.fileQuestion)]);return;}
   if (el.id === 'browse-files') { $('file-input').click(); return; }
   if (el.id === 'open-finder') {
     const finder = $('find-records');
@@ -1958,16 +2107,21 @@ document.addEventListener('click', async e => {
     return;
   }
   if (el.dataset.record) {
+    const entry=history.state?.researchflow;
+    if(entry)writeNavigation('replaceState',workspaceLocation(),openDialogs());
+    el.closest('dialog')?.close();
+    if ($('task-files').open) $('task-files').close();
     if ($('task-dialog').open) $('task-dialog').close();
     const id = Number(el.dataset.recordId);
     $('find-records')?.close();
     if (el.dataset.record === 'task') {
-      goto('tasks');
-      openTask(state.data.tasks.find(t => t.id === id));
+      const task=taskById(id);
+      if(task?.project&&task.project!==projectSpace.project)chooseSpace(task.project,taskCollection(task));
+      goto('tasks');openTask(task);
     } else if (el.dataset.record === 'file') {
       state.activeReviewFileId = id;
       goto('files');
-      $('file-summary')?.scrollIntoView({block:'start'});
+      libPreview(state.data.files.find(f=>f.id===id));
     } else {
       goto('notes');
       Object.assign(notebookView,{query:'',type:'',source:''});notebookView.expanded.add(id);render();$('note-' + id)?.focus();
@@ -1992,6 +2146,8 @@ document.addEventListener('click', async e => {
     return;
   }
   if (el.hasAttribute('data-edit')) {
+    writeNavigation('replaceState',workspaceLocation(),[]);
+    navigationDepth++;writeNavigation('pushState',workspaceLocation(),[['task',Number(el.dataset.edit)]]);
     openTask(state.data.tasks.find(t => t.id === Number(el.dataset.edit)));
     return;
   }
@@ -2177,7 +2333,7 @@ document.addEventListener('click', async e => {
 
 document.addEventListener('input', e => {
   if (e.target.id === 'task-search') {
-    state.search = e.target.value;
+    state.search = e.target.value;writeNavigation('replaceState',workspaceLocation(),openDialogs());locationKey=JSON.stringify(workspaceLocation());
     $('task-table-target').innerHTML = boardContent();
     $('task-count').textContent = '(' + filteredTasks().length + ' of ' + state.data.tasks.length + ')';
   }
@@ -2325,7 +2481,7 @@ drop.addEventListener('drop', e => {
 });
 
 
-let boardView='Hierarchy', selectedTasks=new Set(), undoStack=[],redoStack=[],activeWorkspace=null;
+let boardView='List', selectedTasks=new Set(), undoStack=[],redoStack=[],activeWorkspace=null;
 let live=null, liveKey='', liveTimer, busyMutation=false;
 const taskById=id=>state.data.tasks.find(t=>t.id===Number(id));
 const localDay=d=>new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,10);
@@ -2338,7 +2494,7 @@ function connectLive(){
   if(!state.user||!state.workspace) return;
   const w=state.workspace.id;
   if(activeWorkspace!==w){
-    activeWorkspace=w; resetBoardFilters();dependencyStart=null;selectedTasks.clear(); undoStack=[];redoStack=[];state.messages=[];state.pendingActions=[];
+    activeWorkspace=w; dependencyStart=null;selectedTasks.clear(); undoStack=[];redoStack=[];state.messages=[];state.pendingActions=[];
   }
   const task=$('task-dialog').open && taskById($('task-form').elements.id.value);
   const view=task?'Editing '+task.title:state.page==='notes'&&notebookView.open&&draftPage?.id?'Editing notebook page '+draftPage.id:({tasks:'Task board',notes:'Research notebook',files:'Research library',analysis:'Data analysis',activity:'Activity timeline',agent:'AI agent',overview:'Overview',team:'Team'}[state.page]);
@@ -2373,7 +2529,7 @@ function showTaskFiles(task) {
   $('task-upload-label').hidden = !writable;
   const ids = new Set(task.attachment_ids || []);
   $('task-file-list').innerHTML = state.data.files.filter(file => ids.has(file.id)).map(file =>
-    `<p><a href="/api/files/${file.id}/download">${esc(file.original_name)}</a>
+    `<p>${recordLink('file',file.id)} <a href="/api/files/${file.id}/download">Download</a>
       ${writable ? `<button type="button" class="tiny-btn danger" data-delete-task-file="${file.id}" aria-label="Delete ${esc(file.original_name)}">Delete</button>` : ''}</p>`
   ).join('') || '<p>No files uploaded for this task.</p>';
 }
@@ -2437,11 +2593,7 @@ $('task-file-list').onclick = event => {
   });
 };
 
-function projectFilter(){
-  const list=state.data.libraryProjects||[];
-  const saved=readPersonal('task-project',list.length===1?list[0]:'');
-  return list.includes(saved)?saved:'';
-}
+function projectFilter(){return projectSpace.project;}
 function projectOptions(value,empty){
   return '<option value="">'+empty+'</option>'+(state.data.libraryProjects||[]).map(p=>'<option '+(p===value?'selected':'')+'>'+esc(p)+'</option>').join('');
 }
@@ -2503,9 +2655,12 @@ function addGroupingFields(form,task){
   form.querySelector('.grouping-fields')?.remove();
   const field=document.createElement('section');
   field.className='grouping-fields form-grid';
-  field.innerHTML='<label>Project drive<select name="project" class="field">'+projectOptions(task?.id?task.project:projectFilter(),'Unfiled')+'</select></label><label>Task group<input class="field" name="taskGroup" list="known-task-groups" maxlength="160" placeholder="Numerical Investigation / Gaussian"></label><datalist id="known-task-groups">'+options([...new Set(state.data.tasks.map(t=>t.task_group).filter(Boolean))])+'</datalist><label>Matrix activity<input name="activityType" class="field" maxlength="80" placeholder="e.g. Simulation"></label><div class="similar-tasks" aria-live="polite"></div>';
+  field.innerHTML='<label>Project<select name="project" class="field">'+projectOptions(task?.id?task.project:projectFilter(),'Unfiled')+'</select></label><label>Collection<input class="field" name="taskGroup" list="known-task-groups" maxlength="160" placeholder="Select or enter a collection"></label><datalist id="known-task-groups">'+options(projectCollections(task?.project||projectSpace.project))+'</datalist><label>Matrix activity<input name="activityType" class="field" maxlength="80" placeholder="e.g. Simulation"></label><div class="similar-tasks" aria-live="polite"></div>';
   form.elements.description.closest('label').before(field);
-  form.elements.taskGroup.value=task?.task_group||'';
+  const groupName=task?.id?task.task_group:projectSpace.collection;
+  const labelFor=name=>{const [base,...path]=String(name||'').split(' / ');return [collectionLabel(base),...path].join(' / ');};
+  form.elements.taskGroup.value=labelFor(groupName);
+  field.querySelector('datalist').innerHTML=options(projectCollections(form.elements.project.value).map(labelFor));
   form.elements.activityType.value=task?.activity_type||'';
   function related(){
     const words=form.elements.title.value.toLocaleLowerCase().match(/[\p{L}\p{N}]{3,}/gu)||[];
@@ -2519,7 +2674,7 @@ function openGroupDialog(template,chooseTasks=false){
   const builtins=[{name:'Numerical investigation',steps:['Simulation','Run record','Curves']},{name:'Interview study',steps:['Interview','Transcription','Analysis']}];
   const saved=readPersonal('task-templates',[]);
   const all=[...builtins,...saved];
-  dialog.innerHTML='<form class="dialog-inner"><h2>'+(template?'Apply a task template':chooseTasks?'New task group':'Move selected tasks')+'</h2><label>Project drive<select class="field" name="project">'+projectOptions(projectFilter(),'Unfiled')+'</select></label><label>Group name<input class="field" name="group" maxlength="160" required placeholder="e.g. Fieldwork / Interviews"></label>'+(template?'<label>Template<select class="field" name="preset">'+all.map((x,i)=>'<option value="'+i+'">'+esc(x.name)+'</option>').join('')+'</select></label><label>Activities, one per line<textarea class="field" name="steps" rows="4"></textarea></label><label>Save as a reusable template (optional)<input name="saveName" class="field" maxlength="80"></label>':'')+'<p role="status"></p><div class="dialog-actions"><button type="button" class="button secondary">Cancel</button><button class="button solid">'+(template?'Create subtasks':chooseTasks?'Create group':'Move tasks')+'</button></div></form>';
+  dialog.innerHTML='<form class="dialog-inner"><h2>'+(template?'Apply a task template':chooseTasks?'New task group':'Move selected tasks')+'</h2><label>Project<select class="field" name="project">'+projectOptions(projectFilter(),'Unfiled')+'</select></label><label>Group name<input class="field" name="group" maxlength="160" required placeholder="e.g. Fieldwork / Interviews"></label>'+(template?'<label>Template<select class="field" name="preset">'+all.map((x,i)=>'<option value="'+i+'">'+esc(x.name)+'</option>').join('')+'</select></label><label>Activities, one per line<textarea class="field" name="steps" rows="4"></textarea></label><label>Save as a reusable template (optional)<input name="saveName" class="field" maxlength="80"></label>':'')+'<p role="status"></p><div class="dialog-actions"><button type="button" class="button secondary">Cancel</button><button class="button solid">'+(template?'Create subtasks':chooseTasks?'Create group':'Move tasks')+'</button></div></form>';
   document.body.append(dialog);const form=dialog.querySelector('form'),f=form.elements;
   if(chooseTasks){
     const picker=document.createElement('fieldset');
@@ -2568,10 +2723,8 @@ document.addEventListener('click',e=>{
 });
 
 function boardTools(){
-  const clear=dueFilter||assigneeFilter!==null||openOnly||state.quickFilter||state.search||state.filter!=='All'||state.phaseFilter!=='All';
-  const views=['Hierarchy','Board','Matrix','Table','Schedule'].map(v=>'<button aria-pressed="'+(boardView===v)+'" data-board="'+v+'">'+v+'</button>').join('');
-  const filters=[['mine','My tasks'],['blocked','Blocked'],['due','Due soon / overdue']].map(([id,label])=>'<button class="tiny-btn" aria-pressed="'+(state.quickFilter===id)+'" data-quick-task="'+id+'">'+label+'</button>').join('');
-  return '<div class="tb-toolbar"><div class="tb-views" aria-label="Task view">'+views+'</div><div class="tb-filters">'+filters+(clear?'<button class="text-link" data-reset-board>Clear filters</button>':'')+'</div><details class="lib-menu"><summary aria-label="Board actions">⋯</summary><div>'+(state.workspace.role!=='viewer'?'<button data-task-template>Apply task template</button>':'')+'<button data-history="undo"  '+(!undoStack.length?'disabled':'')+'>Undo</button><button data-history="redo" '+(!redoStack.length?'disabled':'')+'>Redo</button><button data-export="CSV">Export CSV</button></div></details></div><div id="bulk-tools">'+bulkTools()+'</div>';
+  const views=['List','Hierarchy','Board','Matrix','Table','Schedule'].map(v=>'<button aria-pressed="'+(boardView===v)+'" data-board="'+v+'">'+v+'</button>').join('');
+  return '<div class="tb-toolbar"><details class="lib-menu"><summary>View · '+esc(boardView)+'</summary><div>'+views+'</div></details><details class="lib-menu"><summary aria-label="Board actions">⋯</summary><div>'+(state.workspace.role!=='viewer'?'<button data-new-group>Group tasks</button><button data-task-template>Apply task template</button>':'')+'<button data-history="undo"  '+(!undoStack.length?'disabled':'')+'>Undo</button><button data-history="redo" '+(!redoStack.length?'disabled':'')+'>Redo</button><button data-export="CSV">Export CSV</button></div></details></div><div id="bulk-tools">'+bulkTools()+'</div>';
 }
 function bulkTools(){
   if(!selectedTasks.size)return '';
@@ -2593,6 +2746,15 @@ function taskBoardRow(t){
 }
 function boardContent(){
   const rows=filteredTasks();
+  if(!rows.length){
+    const filtered=state.search||state.filter!=='All'||state.phaseFilter!=='All'||state.quickFilter||dueFilter||openOnly||assigneeFilter!==null;
+    return filtered?'<p>No tasks match these filters. <button class="text-link" data-reset-board>Clear filters</button></p>':'<p class="tb-empty">No tasks here yet.</p>';
+  }
+  if(boardView==='List'){
+    const groups=new Map();
+    for(const t of rows){const key=[projectSpace.project?'':t.project,collectionLabel(taskCollection(t))||'Uncollected'].filter(Boolean).join(' / ');if(!groups.has(key))groups.set(key,[]);groups.get(key).push(t);}
+    return [...groups].map(([name,items])=>'<section class="tb-group"><h3>'+esc(name)+'</h3>'+items.map(taskBoardRow).join('')+'</section>').join('');
+  }
   if(boardView==='Hierarchy')return treeRows(rows);
   if(boardView==='Matrix')return matrixRows(rows);
   if(boardView==='Table')return table(rows);
@@ -2826,7 +2988,8 @@ document.addEventListener('click',async e=>{
     if(btn.id==='import-reference'){
       const identifier=$('source-identifier').value.trim();if(!identifier)return;
       btn.disabled=true;
-      try{const r=await api('/files/import',{method:'POST',body:{identifier}});state.activeReviewFileId=r.id;await reload();toast('Reference imported');}finally{btn.disabled=false;}
+      try{const r=await api('/files/import',{method:'POST',body:{identifier}});
+        if(projectSpace.project)await libPatch(r.id,{library:{addProject:projectSpace.project,...(projectSpace.collection?{add:projectSpace.collection}:{})}});state.activeReviewFileId=r.id;await reload();toast('Reference imported');}finally{btn.disabled=false;}
     }
     if(btn.dataset.preview)await readSource(Number(btn.dataset.preview));
     if(btn.id==='zoom-plot'){
@@ -2997,7 +3160,7 @@ function labDefault(){
     mode:labModes[0],method:'Linear',type:'Scatter',x:0,y:1,more:[],group:-1,word:-1,category:0,frequency:'Counts',title:'Load–displacement response',xlabel:'',ylabel:'',font:'Arial',size:11,width:170,height:105,xmin:'',xmax:'',ymin:'',ymax:'',xtick:'',ytick:'',logx:false,logy:false,grid:true,gray:false,fit:true,error:'95% CI',styles:{},types:{},units:{},caption:'',versionNote:'',groupA:'',groupB:''};
 }
 function analysisDraft(){
-  const key=JSON.stringify([state.user.id,state.workspace?.id]);
+  const key=labScopeKey();
   if(!labDrafts.has(key)){
     const a=labDefault();labDrafts.set(key,a);
     try{const raw=localStorage.getItem('rf.analysis.draft.'+key);if(raw){const item=JSON.parse(raw);analysisRows(item.settings.csv);Object.assign(a,item.settings);labStatus.set(a,item.status);labHasLocal.add(a);}}catch{}
@@ -3243,7 +3406,8 @@ const labSource=f=>/\.(csv|tsv|xlsx)$/i.test(f.original_name);
 function labFileButton(f){return labSource(f)||labSaved(f)?'<button class="tiny-btn" data-lab-file="'+Number(f.id)+'">Open in Data analysis</button>':'';}
 let labWorkbook=null;
 const labStatus=new WeakMap(),labHasLocal=new WeakSet(),labTimers=new WeakMap();
-const labLocalKey=()=> 'rf.analysis.draft.'+JSON.stringify([state.user.id,state.workspace?.id]);
+const labScopeKey=()=>JSON.stringify([state.user.id,state.workspace?.id,...(projectSpace.project?[projectSpace.project,projectSpace.collection]:[]),...(state.page==='qualitative'?['coded-texts']:[])]);
+const labLocalKey=()=> 'rf.analysis.draft.'+labScopeKey();
 function labShowStatus(a,status){
   labStatus.set(a,status);
   if(state.user&&analysisDraft()===a&&$('lab-save-status'))$('lab-save-status').textContent=status;
@@ -3259,7 +3423,7 @@ function labDirty(a){
 }
 function labVersionOptions(){
   const groups=new Map(),labels=new Map();
-  for(const f of state.data.files.filter(labSaved).slice().sort((a,b)=>Number(a.id)-Number(b.id))){
+  for(const f of state.data.files.filter(projectMaterials).filter(labSaved).slice().sort((a,b)=>Number(a.id)-Number(b.id))){
     const stem=f.original_name.replace(/\.analysis\.txt$/i,''),match=stem.match(/^(.*?) (\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z(?: -- (.*))?$/);
     const title=match?match[1]:stem,n=(groups.get(title)||0)+1;groups.set(title,n);
     const time=match?new Date(match[2]+'T'+match[3]+':'+match[4]+':'+match[5]+'Z'):new Date(f.created_at);
@@ -3273,7 +3437,7 @@ function labStart(a){
   const btn=(key,label)=>'<button class="button secondary" data-start="'+key+'">'+label+'</button>';
   const opts=(list,first)=>labOptions([['',first],...list.map(f=>[f.id,f.original_name])],'');
   let panel=labEntry.has(a)?btn('work','Return to current analysis'):'';
-  if(path==='open')panel+='<section class="card panel"><h2>Open dataset</h2><div class="lab-fields"><label>From the research library<select class="field" id="lab-source">'+opts(state.data.files.filter(labSource),'Choose a dataset…')+'</select></label><label>Upload CSV, TSV or Excel<input type="file" id="lab-upload" accept=".csv,.tsv,.xlsx,.txt"></label></div><details><summary>Paste data</summary><textarea class="field" id="lab-csv" rows="6" aria-label="Delimited dataset">'+esc(a.pending||'')+'</textarea><button class="button solid" data-lab-action="apply">Use pasted data</button></details></section>';
+  if(path==='open')panel+='<section class="card panel"><h2>Open dataset</h2><div class="lab-fields"><label>From the research library<select class="field" id="lab-source">'+opts(state.data.files.filter(projectMaterials).filter(labSource),'Choose a dataset…')+'</select></label><label>Upload CSV, TSV or Excel<input type="file" id="lab-upload" accept=".csv,.tsv,.xlsx,.txt"></label></div><details><summary>Paste data</summary><textarea class="field" id="lab-csv" rows="6" aria-label="Delimited dataset">'+esc(a.pending||'')+'</textarea><button class="button solid" data-lab-action="apply">Use pasted data</button></details></section>';
   if(labHasLocal.has(a))panel+=btn('work','Continue device draft');
   if(path==='resume')panel+='<section class="card panel"><h2>Resume analysis</h2><label>Saved analyses<select class="field" id="lab-saved">'+labOptions([['','Choose a saved version…'],...labVersionOptions()],'')+'</select></label></section>';
   if(path==='examples')panel+='<section class="card panel"><h2>Choose an example</h2><div class="rf-tools">'+btn('numeric','Numerical research')+'<button class="button secondary" data-lab-action="human">Humanities research</button></div></section>';
@@ -3806,7 +3970,7 @@ document.addEventListener('change',async e=>{
 document.addEventListener('click',async e=>{
   const btn=e.target.closest('[data-lab-action],[data-lab-file]');if(!btn)return;btn.disabled=true;
   try{
-    if(btn.dataset.labFile){await labOpenId(btn.dataset.labFile);return;}
+    if(btn.dataset.labFile){btn.closest('dialog')?.close();await labOpenId(btn.dataset.labFile);return;}
     const a=analysisDraft(),act=btn.dataset.labAction,stem=labStem(a.name);
     if(act==='apply'){labLoadData($('lab-csv').value,'Edited dataset',a.sourceId);return;}
     if(act==='sheet'){const w=labWorkbook,index=+$('lab-sheet').value,header=+$('lab-header').value;
