@@ -379,7 +379,7 @@ function applyLocation(loc) {
     const n=loc.editor && state.data.notes.find(n=>n.id===loc.note);
     if(n && !draftPage.dirty && draftPage.id!==n.id){
       const meta=unpackNote(n.body);
-      draftPage={title:meta.title,type:meta.type,status:meta.status,id:n.id,revision:n.revision,sourceId:n.source_id||'',taskId:n.task_id||'',blocks:parseBlocks(meta.body)};
+      draftPage=noteDraft(n,meta);
     }
   }
 }
@@ -612,6 +612,41 @@ function filteredTasks() {
       [t.title, t.description, t.assignee_name, t.phase, t.task_group, t.activity_type].join(' ').toLowerCase().includes(state.search.toLowerCase())
     );
   return arr;
+}
+
+const labPrompts = {
+  Problem: 'What question are you trying to answer?',
+  Concept: 'Which idea, principle or assumption guides the work?',
+  Solution: 'What did you do or try?',
+  Analysis: 'What did you observe, and how do you interpret it?',
+  Takeaway: 'What can you conclude, or what should you check next?'
+};
+function readReport(text) {
+  const blocks = splitLabNotes(text);
+  if (!blocks.some(b => b.label)) return null;
+  const entries = {};
+  for (const {label, text} of blocks.filter(b => b.label)) {
+    entries[label] = [entries[label], text].filter(Boolean).join('\n\n');
+  }
+  return { entries, preamble: blocks.filter(b => !b.label).map(b => b.text).join('\n') };
+}
+function reportFields(entries = {}) {
+  return `<fieldset class="report-fields"><legend>Lab report</legend>${labLabels.map(label =>
+    `<label class="lab-block lab-${label.toLowerCase()}"><strong>${label}</strong><textarea class="field" data-report-entry="${label}" rows="2" placeholder="${labPrompts[label]}">${esc(entries[label] || '')}</textarea></label>`
+  ).join('')}</fieldset>`;
+}
+function taskReportAction(task) {
+  const existing = readReport(task.description);
+  if (!existing && state.workspace.role === 'viewer') return '';
+  const label = state.workspace.role === 'viewer' ? 'View report' : existing ? 'Continue report' : 'Add lab report';
+  return `<button class="button secondary small task-report-action" data-edit="${task.id}" data-open-report>${label}</button>`;
+}
+function notebookTaskReports() {
+  const tasks = state.data.tasks.filter(t => (!projectSpace.project || t.project === projectSpace.project)
+    && (!projectSpace.collection || taskCollection(t) === projectSpace.collection) && readReport(t.description));
+  if (!tasks.length) return '';
+  return `<section class="nb-task-reports"><h2>Task lab reports</h2>${tasks.map(t =>
+    `<div><span>${esc(t.title)}</span>${taskReportAction(t)}</div>`).join('')}</section>`;
 }
 
 function renderTaskNotes(description, report = false) {
@@ -1550,7 +1585,7 @@ function blockEditor(b,i){
   }
   return '<section class="mini-tip" data-block-wrap="'+i+'"><div class="panel-heading">'+b.type+'<button type="button" class="text-link" data-remove-block="'+i+'">Remove</button></div>'+input+'</section>';
 }
-const notebookTypes=['Research note','Simulation log','Lab run','Experimental protocol','Close reading','Archival note','Interview note','Conceptual argument','Writing draft'];
+const notebookTypes=['Research note','Simulation log','Lab run','Experimental protocol','Lab report','Close reading','Archival note','Interview note','Conceptual argument','Writing draft'];
 const reviewStates=['Unreviewed','In review','Reviewed','Verified'];
 const notebookView={open:false,query:'',type:'',source:'',expanded:new Set()};
 const noteOptions=(items,selected)=>items.map(item=>'<option '+(item===selected?'selected':'')+'>'+esc(item)+'</option>').join('');
@@ -1566,10 +1601,24 @@ function unpackNote(body){
   return {body,title:'',type:'Research note',status:'Unreviewed'};
 }
 function packNote(d){
-  const body=serializeBlocks(d.blocks);
+  const extra=serializeBlocks(d.blocks);
+  const isReport=d.type==='Lab report';
+  if (isReport && !extra && !Object.values(d.report || {}).some(value => value.trim())) throw Error('Fill in at least one report field before saving.');
+  const body=isReport ? [extra,labText(d.report)].filter(Boolean).join('\n\n') : extra;
   if(!body)throw Error('Write something before saving the page.');
   const meta={title:(d.title||'').trim(),type:d.type||notebookTypes[0],status:d.status||reviewStates[0]};
+  if (isReport) meta.reportStart=extra.length ? extra.length+2 : 0;
   return '<!-- ResearchFlow notebook '+JSON.stringify(meta).replaceAll('<','\\u003c').replaceAll('>','\\u003e')+' -->\n'+body;
+}
+function notebookReport(meta) {
+  const start = Number.isInteger(meta.reportStart) ? meta.reportStart : 0;
+  const report = readReport(meta.body.slice(start));
+  return { report:report?.entries || {}, extra:report ? meta.body.slice(0,start).trimEnd() : meta.body };
+}
+function noteDraft(n,meta) {
+  const data = meta.type==='Lab report' ? notebookReport(meta) : {extra:meta.body};
+  return {title:meta.title,type:meta.type,status:meta.status,id:n.id,revision:n.revision,
+    sourceId:n.source_id||'',taskId:n.task_id||'',report:data.report,blocks:meta.type==='Lab report' && !data.extra ? [] : parseBlocks(data.extra)};
 }
 function noteSources(n){
   const inline=Array.from(n.body.matchAll(/\[\[(?:cite|file):(\d+)\]\]/g),m=>Number(m[1]));
@@ -1577,18 +1626,19 @@ function noteSources(n){
 }
 function noteCard(n){
   const meta=unpackNote(n.body),body=meta.body;
+  const lab=meta.type==='Lab report' ? notebookReport(meta) : null;
   const lines=body.split(/\n/).map(line=>line.trim()).filter(Boolean);
-  const title=meta.title||lines[0]?.slice(0,95)||'Untitled note';
-  const summary=(meta.title?body:lines.slice(1).join(' ')||body).replace(/\[\[(cite|file):(\d+)\]\]/g,(_,kind,id)=>state.data.files.find(f=>f.id===Number(id))?.original_name||'Source').replace(/\s+/g,' ').slice(0,240);
+  const title=meta.title||(lab && 'Lab report')||lines[0]?.slice(0,95)||'Untitled note';
+  const summary=(lab ? Object.values(lab.report).filter(Boolean).join(' ') : meta.title?body:lines.slice(1).join(' ')||body).replace(/\[\[(cite|file):(\d+)\]\]/g,(_,kind,id)=>state.data.files.find(f=>f.id===Number(id))?.original_name||'Source').replace(/\s+/g,' ').slice(0,240);
   const expanded=notebookView.expanded.has(n.id),writable=state.workspace.role!=='viewer';
   const sources=noteSources(n),tasks=[...new Set([n.task_id,...(n.task_ids||[])].filter(Boolean))];
   return `<article class="nb-card" id="note-${n.id}" tabindex="-1">
     <div class="nb-byline"><span class="nb-type">${esc(meta.type)}</span><span>${esc(n.author_name)} · ${timeDate(n.created_at)}</span><span class="nb-status">${esc(meta.status)}</span></div>
     <h2><button data-nb-expand="${n.id}" aria-expanded="${expanded}">${esc(title)}</button></h2>
-    ${expanded?'<div class="nb-body">'+displayNote({...n,body})+recordHistory('note',n.id)+'</div>':'<p class="nb-summary">'+esc(summary)+'</p>'}
+    ${expanded?'<div class="nb-body">'+(lab ? renderTaskNotes(labText(lab.report))+displayNote({...n,body:lab.extra}) : displayNote({...n,body}))+recordHistory('note',n.id)+'</div>':'<p class="nb-summary">'+esc(summary)+'</p>'}
     <div class="nb-links">${tasks.map(id=>recordLink('task',id)).join(' ')} ${sources.map(id=>recordLink('file',id)).join(' ')}</div>
     <footer><button data-nb-expand="${n.id}" aria-expanded="${expanded}">${expanded?'Collapse':'Expand'}</button>
-    ${writable?'<button data-edit-note="'+n.id+'">Edit</button>':''}<button data-note-ai="${n.id}">Ask agent</button><button data-nb-copy="${n.id}">Copy</button>
+    ${writable?'<button data-edit-note="'+n.id+'">'+(lab?'Continue report':'Edit')+'</button>':''}<button data-note-ai="${n.id}">Ask agent</button><button data-nb-copy="${n.id}">Copy</button>
     ${writable?'<button class="nb-delete" data-delete-note="'+n.id+'">Delete</button>':''}</footer></article>`;
 }
 function notebookResults(){
@@ -1596,7 +1646,7 @@ function notebookResults(){
   const notes=state.data.notes.filter(projectNote).filter(n=>{
     const m=unpackNote(n.body),ids=noteSources(n);
     if(state.page==='writing'&&m.type!=='Writing draft')return false;
-    return (!type||m.type===type||(type==='Science and engineering'&&notebookTypes.slice(1,4).includes(m.type))||(type==='Humanities and social sciences'&&notebookTypes.slice(4).includes(m.type)))&&(!source||ids.includes(Number(source)))&&
+    return (!type||m.type===type||(type==='Science and engineering'&&notebookTypes.slice(1,5).includes(m.type))||(type==='Humanities and social sciences'&&notebookTypes.slice(5).includes(m.type)))&&(!source||ids.includes(Number(source)))&&
       (!q||[m.title,m.body,m.type,m.status,n.author_name,...state.data.files.filter(f=>ids.includes(f.id)).map(f=>f.original_name)].join(' ').toLowerCase().includes(q));
   }).sort((a,b)=>new Date(b.created_at)-new Date(a.created_at)||b.id-a.id);
   return '<div class="nb-count">'+notes.length+' '+(notes.length===1?'entry':'entries')+'</div>'+notes.map(noteCard).join('')+
@@ -1634,16 +1684,44 @@ function notesPage(){
   const files=state.data.files.filter(f=>state.data.notes.filter(projectNote).some(n=>noteSources(n).includes(f.id)));
   queueMicrotask(decorateNotes);
   return `<section class="nb-work"><header class="nb-header"><h1>${state.page==='writing'?'Writing drafts':'Research notebook'}</h1>
-    ${writable?'<button class="button solid" id="nb-toggle" aria-expanded="'+open+'">'+(open?'Close editor':draftPage.dirty||draftPage.id||draftPage.title||draftPage.blocks.some(b=>b.value)?'Resume draft':'+ New notebook page')+'</button>':''}</header>
+    <div class="nb-create-actions">${writable && state.page==='notes'?'<button class="button secondary" id="nb-new-report">+ New lab report</button>':''}
+    ${writable?'<button class="button solid" id="nb-toggle" aria-expanded="'+open+'">'+(open?'Close editor':draftPage.dirty||draftPage.id||draftPage.title||draftPage.blocks.some(b=>b.value)?'Resume draft':'+ New notebook page')+'</button>':''}</div></header>
     ${open?noteComposer(draftPage):''}
     <div class="nb-bar"><label class="nb-search">Search entries<input class="field" id="nb-query" type="search" placeholder="Title, keyword, author or tag" value="${esc(notebookView.query)}"></label>
     <label>Entry type<select class="field" id="nb-type"><option value="">All types</option>${noteOptions(['Science and engineering','Humanities and social sciences',...notebookTypes],notebookView.type)}</select></label>
     <label>Linked source<select class="field" id="nb-source"><option value="">All sources</option>${files.map(f=>'<option value="'+f.id+'" '+(Number(notebookView.source)===f.id?'selected':'')+'>'+esc(f.original_name)+'</option>').join('')}</select></label>
     <label>References<select class="field" id="citation-style">${noteOptions(['APA','MLA','Chicago','BibTeX'],citationStyle)}</select></label></div>
-    <div id="nb-entries">${notebookResults()}</div></section>`;
+    <div id="nb-entries">${notebookResults()}</div>${state.page==='notes'?notebookTaskReports():''}</section>`;
 }
 document.addEventListener('click',async event=>{
   const button=event.target.closest('button');if(!button)return;
+  if(button.id==='nb-format-report'){
+    const draft=draftPage, input=$('nb-rough-notes'), original=input.value;
+    const status=$('nb-format-status'), snapshot=JSON.stringify(draft.report || {});
+    if(!original.trim()){status.textContent='Enter notes to format.'; input.focus(); return;}
+    if(Object.values(draft.report || {}).some(Boolean) && !confirm('Replace the five report fields with formatted notes?'))return;
+    button.disabled=true;
+    button.setAttribute('aria-busy','true');
+    try {
+      const result=await api('/format-lab-report',{method:'POST',body:{notes:original}});
+      if(!button.isConnected || draftPage!==draft)return;
+      if(input.value!==original || JSON.stringify(draft.report || {})!==snapshot){status.textContent='Your notes changed. Format again to use the latest edits.';return;}
+      const parsed=readReport(result.description);
+      if(!parsed)throw Error('Unable to organize these notes.');
+      draft.report=parsed.entries;draft.roughNotes='';draft.dirty=true;render();
+      document.querySelector('#note-form [data-report-entry]')?.focus();
+      toast(result.mode==='local'?'Formatted locally. Review before saving.':'Formatted. Review before saving.');
+    } catch(error){status.textContent=error.message;}
+    finally{button.disabled=false;button.removeAttribute('aria-busy');}
+  }
+  if(button.id==='nb-new-report'){
+    if(draftPage.dirty && !confirm('Discard the unsaved notebook draft and start a lab report?')) return;
+    draftPage={...newDraft(),type:'Lab report',report:{},blocks:[]};
+    notebookView.open=true;
+    render();
+    document.querySelector('#note-form [data-report-entry]')?.focus();
+    connectLive();
+  }
   if(button.id==='nb-toggle'){notebookView.open=!notebookView.open;render();(notebookView.open?document.querySelector('[name="noteTitle"]'):$('nb-toggle'))?.focus();}
   if(button.dataset.nbExpand){
     const id=Number(button.dataset.nbExpand),set=notebookView.expanded;
@@ -1663,13 +1741,24 @@ document.addEventListener('input',event=>{
     for(const option of el.closest('details').querySelectorAll('option'))option.hidden=Boolean(option.value&&!option.selected&&!option.textContent.toLowerCase().includes(query));
   }
   const fields={noteTitle:'title',noteType:'type',noteStatus:'status'};
-  if(el.closest('#note-form')&&fields[el.name])draftPage[fields[el.name]]=el.value;
+  if(el.closest('#note-form')&&fields[el.name]){
+    if(el.name==='noteType' && draftPage.type==='Lab report' && el.value!=='Lab report' && draftPage.report){
+      if(Object.values(draftPage.report).some(Boolean)) draftPage.blocks.unshift({type:'Text',value:labText(draftPage.report)});
+      delete draftPage.report;
+    }
+    draftPage[fields[el.name]]=el.value;
+    if(el.name==='noteType'){if(el.value==='Lab report' && draftPage.blocks.length===1 && !draftPage.blocks[0].value)draftPage.blocks=[];if(el.value!=='Lab report' && !draftPage.blocks.length)draftPage.blocks=newDraft().blocks;render();document.querySelector('[name="noteType"]')?.focus();}
+  }
+  if(el.id==='nb-rough-notes')draftPage.roughNotes=el.value;
+  if(el.closest('#note-form') && el.dataset.reportEntry){
+    (draftPage.report ||= {})[el.dataset.reportEntry]=el.value;
+  }
   const filters={'nb-query':'query','nb-type':'type','nb-source':'source'};
   if(filters[el.id]){notebookView[filters[el.id]]=el.value;$('nb-entries').innerHTML=notebookResults();decorateNotes();}
 });
 
 function noteComposer(d){return '<section class="nb-composer"><div class="panel-heading">'+(d.id?'Edit notebook page':'New notebook page')+'</div><form id="note-form"><div class="nb-meta"><label>Page title<input name="noteTitle" class="field" maxlength="160" placeholder="Give this page a title" value="'+esc(d.title||'')+'"></label><label>Entry type<select class="field" name="noteType">'+noteOptions(notebookTypes,d.type)+'</select></label><label>Review status<select class="field" name="noteStatus">'+noteOptions(reviewStates,d.status)+'</select></label></div><details><summary>Related task and primary source</summary><label>Find a record<input type="search" class="field" id="nb-find-link" placeholder="Filter by task or filename"></label><div class="form-grid"><label>Related task<select class="field" name="taskId">'+recordOptions(state.data.tasks,'title').replace('value="'+d.taskId+'"','selected value="'+d.taskId+'"')+'</select></label><label>Primary source<select class="field" name="sourceId">'+recordOptions(state.data.files,'original_name').replace('value="'+d.sourceId+'"','selected value="'+d.sourceId+'"')+'</select></label></div></details>'+
-    '<div data-peer-view="'+esc(d.id?'Editing notebook page '+d.id:'Research notebook')+'">'+participantBadges(nearby.filter(p=>p.view===(d.id?'Editing notebook page '+d.id:'Research notebook')))+'</div>'+d.blocks.map(blockEditor).join('')+'<div class="rf-tools">'+(notebookTypes.slice(1,4).includes(d.type)?['Text','Equation','Code','Table','Quote']:['Text','Quote','Table','Equation','Code']).map(k=>'<button type="button" class="tiny-btn" data-add-block="'+k+'">＋ '+(k==='Quote'?'Quote / Excerpt':k)+'</button>').join('')+
+    '<div data-peer-view="'+esc(d.id?'Editing notebook page '+d.id:'Research notebook')+'">'+participantBadges(nearby.filter(p=>p.view===(d.id?'Editing notebook page '+d.id:'Research notebook')))+'</div>'+(d.type==='Lab report'?reportFields(d.report)+'<details class="nb-rough"><summary>Auto-format rough notes</summary><label>Notes to organize<textarea id="nb-rough-notes" class="field" rows="3" maxlength="5000">'+esc(d.roughNotes||'')+'</textarea></label><button type="button" class="button small lab-ai" id="nb-format-report">✨ Auto-Format</button> <span role="status" id="nb-format-status"></span></details>':'')+d.blocks.map(blockEditor).join('')+'<div class="rf-tools">'+(notebookTypes.slice(1,5).includes(d.type)?['Text','Equation','Code','Table','Quote']:['Text','Quote','Table','Equation','Code']).map(k=>'<button type="button" class="tiny-btn" data-add-block="'+k+'">＋ '+(k==='Quote'?'Quote / Excerpt':k)+'</button>').join('')+
     '<details><summary>Insert link or citation</summary><label>Insert <select id="inline-record" class="field"><option value="">Mention, task or citation…</option>'+[['user',state.data.members,'name'],['task',state.data.tasks,'title'],['cite',state.data.files,'original_name']].map(([k,rows,field])=>'<optgroup label="'+k+'">'+rows.map(r=>'<option value="'+k+':'+r.id+'">'+esc(r[field])+'</option>').join('')+'</optgroup>').join('')+'</select></label></details></div>'+
     '<p class="small-text muted">Type /code, /math or /table at the start of a text block. Use @, #link or [[cite]] to choose a workspace record.</p><div class="file-drop" id="note-drop"><label>Attach a source or dataset <input type="file" multiple id="note-attachment"></label></div><div aria-live="polite" id="note-upload-status"></div><button type="submit" class="button solid">Save notebook page</button> <button type="button" class="tiny-btn" id="reset-draft">Discard draft</button></form></section>';}
 let focusedBlock=0;
@@ -1709,7 +1798,7 @@ document.addEventListener('click',e=>{
     b.value=rows.map(row=>'|'+row.join('|')+'|').join('\n');render();
   }
   if(el.id==='reset-draft'){if((draftPage.title||draftPage.blocks.some(b=>b.value))&&!confirm('Discard this draft?'))return;notebookView.open=true;draftPage=newDraft();render();connectLive();}
-  if(el.dataset.editNote){if(draftPage.dirty&&!confirm('Replace your unsaved draft with this entry?'))return;const n=state.data.notes.find(n=>n.id===Number(el.dataset.editNote));const meta=unpackNote(n.body);notebookView.open=true;draftPage={title:meta.title,type:meta.type,status:meta.status,id:n.id,revision:n.revision,sourceId:n.source_id||'',taskId:n.task_id||'',blocks:parseBlocks(meta.body)};render();$('note-form').scrollIntoView();connectLive();}
+  if(el.dataset.editNote){if(draftPage.dirty&&!confirm('Replace your unsaved draft with this entry?'))return;const n=state.data.notes.find(n=>n.id===Number(el.dataset.editNote));const meta=unpackNote(n.body);notebookView.open=true;draftPage=noteDraft(n,meta);render();$('note-form').scrollIntoView();connectLive();}
   if(el.dataset.noteAi){const n=state.data.notes.find(n=>n.id===Number(el.dataset.noteAi));handleAgent('Propose validation or follow-up tasks from notebook page '+n.id+': '+unpackNote(n.body).body.slice(0,2200));}
 });
 async function attachToNote(files){
@@ -1808,34 +1897,52 @@ function setupLabEditor(form) {
   status.textContent = '';
   format.disabled = false;
   format.removeAttribute('aria-busy');
-  const assign = value => {
-    field.value = value;
-    field.dispatchEvent(new Event('input', { bubbles: true }));
-    field.focus();
+  const holder = $('task-report-editor');
+  const start = $('lab-template');
+  const viewer = state.workspace.role === 'viewer';
+  holder.replaceChildren();
+  const show = (entries = {}, focus = false) => {
+    holder.innerHTML = reportFields(entries);
+    holder.querySelector('fieldset').disabled = viewer;
+    start.hidden = true;
+    if (focus) holder.querySelector('textarea').focus();
   };
-  $('lab-template').onclick = () => {
-    const prefix = field.value.trimEnd();
-    const next = (prefix ? prefix + '\n\n' : '') + labText();
-    if (next.length > field.maxLength) { status.textContent = 'The template exceeds the description limit.'; return; }
-    assign(next);
+  const current = readReport(field.value);
+  start.hidden = Boolean(current) || viewer;
+  format.hidden = viewer;
+  if (current) { field.value = current.preamble; show(current.entries); }
+  start.onclick = () => {
+    if (holder.firstElementChild) {
+      if (viewer) holder.scrollIntoView({block:'center'}); else holder.querySelector('textarea').focus();
+    } else if (!viewer) show({}, true);
   };
   format.onclick = async () => {
-    const notes = field.value;
-    if (!notes.trim()) { status.textContent = 'Enter some notes to format.'; field.focus(); return; }
+    const notes = taskDescription(form);
+    if (!field.value.trim() && ![...holder.querySelectorAll('textarea')].some(el => el.value.trim())) { status.textContent = 'Enter some notes to format.'; field.focus(); return; }
     format.disabled = true;
     format.setAttribute('aria-busy', 'true');
     status.textContent = 'Formatting…';
     try {
       const result = await api('/format-lab-report', { method: 'POST', body: { notes } });
       if (generation !== editorGeneration || !$('task-dialog').open) return;
-      if (field.value !== notes) { status.textContent = 'Your notes changed. Format again to use the latest edits.'; return; }
-      assign(result.description);
+      if (taskDescription(form) !== notes) { status.textContent = 'Your notes changed. Format again to use the latest edits.'; return; }
+      const report = readReport(result.description);
+      if (!report) throw Error('Unable to organize these notes.');
+      show(report.entries, true);
       status.textContent = result.mode === 'local' ? 'Formatted locally. Review before saving.' : 'Formatted. Review before saving.';
     } catch (error) { if (generation === editorGeneration) status.textContent = error.message; }
     finally {
       if (generation === editorGeneration) { format.disabled = false; format.removeAttribute('aria-busy'); }
     }
   };
+}
+
+function taskDescription(form) {
+  const notes = form.elements.description.value;
+  const fields = form.querySelectorAll('#task-report-editor [data-report-entry]');
+  if (!fields.length) return notes;
+  const entries = Object.fromEntries([...fields].map(el => [el.dataset.reportEntry, el.value]));
+  return [notes.trimEnd(), labText(entries)].filter(Boolean).join('\n\n');
 }
 
 function attachTaskEditor(form) {
@@ -1939,13 +2046,14 @@ async function createTask(form) {
     revision: id ? Number(form.dataset.revision) : undefined,
     project:data.project||null,taskGroup:group,activityType:data.activityType||'',
     title: data.title,
-    description: data.description,
+    description: taskDescription(form),
     phase: data.phase,
     status: data.status,
     priority: data.priority,
     assigneeId: data.assigneeId ? Number(data.assigneeId) : null,
     dueDate: data.dueDate || null
   };
+  if (body.description.length > form.elements.description.maxLength) { toast('The description and report together exceed 5,000 characters.', true); return; }
   if (savingTask) return;
   savingTask = true;
   form.inert = true;
@@ -2276,6 +2384,7 @@ document.addEventListener('click', async e => {
     writeNavigation('replaceState',workspaceLocation(),[]);
     navigationDepth++;writeNavigation('pushState',workspaceLocation(),[['task',Number(el.dataset.edit)]]);
     openTask(state.data.tasks.find(t => t.id === Number(el.dataset.edit)));
+    if (el.hasAttribute('data-open-report')) $('lab-template').click();
     return;
   }
   if (el.hasAttribute('data-close-dialog')) {
@@ -2870,7 +2979,7 @@ function taskBoardRow(t){
   const concurrent=due&&t.status!=='Done'?state.data.tasks.filter(x=>x.status!=='Done'&&x.due_date===due).length:0;
 
   const menu=writable?'<details class="lib-menu"><summary aria-label="Actions for '+esc(t.title)+'">⋯</summary><div><button data-edit="'+t.id+'">Edit task</button><label>Move to<select class="field" data-card-status="'+t.id+'">'+statuses.map(v=>'<option '+(t.status===v?'selected':'')+'>'+v+'</option>').join('')+'</select></label><button class="danger" data-delete-task="'+t.id+'">Delete task</button></div></details>':'';
-  return '<article class="tb-row" draggable="'+writable+'" data-drag="'+t.id+'">'+pick(t)+'<div class="tb-name"><button class="text-link" data-edit="'+t.id+'">'+esc(t.title)+'</button>'+renderTaskNotes(t.description)+'</div><span class="tb-owner">'+esc(t.assignee_name||'Unassigned')+'</span>'+statusPill(t.status)+'<span class="tb-date '+(late?'late':'')+'" title="'+(concurrent>1?concurrent+' tasks due on this date':esc(due))+'">'+(late?'Overdue · ':'')+esc(due?shortDate(due+'T12:00:00'):'No due date')+'</span>'+menu+'</article>';
+  return '<article class="tb-row" draggable="'+writable+'" data-drag="'+t.id+'">'+pick(t)+'<div class="tb-name"><button class="text-link" data-edit="'+t.id+'">'+esc(t.title)+'</button>'+renderTaskNotes(t.description)+taskReportAction(t)+'</div><span class="tb-owner">'+esc(t.assignee_name||'Unassigned')+'</span>'+statusPill(t.status)+'<span class="tb-date '+(late?'late':'')+'" title="'+(concurrent>1?concurrent+' tasks due on this date':esc(due))+'">'+(late?'Overdue · ':'')+esc(due?shortDate(due+'T12:00:00'):'No due date')+'</span>'+menu+'</article>';
 }
 function boardContent(){
   const rows=filteredTasks();
