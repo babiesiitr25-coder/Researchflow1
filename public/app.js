@@ -1,3 +1,4 @@
+import { labLabels, labText, splitLabNotes } from './lab-report.js';
 const state = {
   user: null,
   workspace: null,
@@ -32,6 +33,19 @@ const esc = value =>
     '"': '&quot;',
     "'": '&#39;'
   }[x]));
+function setEyeTheme(dark) {
+  document.documentElement.dataset.theme = dark ? 'dark' : 'paper';
+  $('eye-theme').setAttribute('aria-pressed', String(dark));
+}
+let darkPreference = false;
+try { darkPreference = localStorage.getItem('rf-eye-theme') === 'dark'; } catch {}
+setEyeTheme(darkPreference);
+$('eye-theme').onclick = () => {
+  const dark = document.documentElement.dataset.theme !== 'dark';
+  setEyeTheme(dark);
+  try { localStorage.setItem('rf-eye-theme', dark ? 'dark' : 'paper'); } catch {}
+};
+
 const shortDate = d =>
   d ? new Date(d).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
 const timeDate = d =>
@@ -484,6 +498,8 @@ function render() {
       team: teamPage
     }[state.page] || overviewPage
   )();
+  const reportBody = $('content').querySelector('[data-report-body]');
+  if (reportBody) loadPhaseReport(reportBody);
   if(['analysis','qualitative'].includes(state.page)) drawAnalysis();
   updateBack();
   if(state.workspace?.role==='viewer'){
@@ -573,18 +589,24 @@ function overviewPage() {
  ${overviewAnalytics()}<div class="section-spacer"><section class="card panel"><div class="panel-heading">Latest activity <button class="text-link" data-go="activity">View timeline ↗</button></div>${handoverActivity()}</section></div>`;
 }
 
-function filteredTasks() {
+function phaseTasks() {
   const project=projectFilter();
   let arr = project?state.data.tasks.filter(t=>t.project===project):state.data.tasks;
   if(projectSpace.collection)arr=arr.filter(t=>taskCollection(t)===projectSpace.collection);
-  if(state.page==='mine'||state.quickFilter==='mine')arr=arr.filter(t=>t.assignee_id===state.user.id);
+  if (state.phaseFilter !== 'All') arr = arr.filter(t => t.phase === state.phaseFilter);
+  if (state.page === 'mine') arr = arr.filter(t => t.assignee_id === state.user.id);
+  return arr;
+}
+
+function filteredTasks() {
+  let arr = phaseTasks();
+  if(state.quickFilter==='mine')arr=arr.filter(t=>t.assignee_id===state.user.id);
   if(state.quickFilter==='blocked')arr=arr.filter(t=>t.status==='Blocked');
   if(state.quickFilter==='due')arr=arr.filter(t=>t.status!=='Done'&&t.due_date&&t.due_date<=shiftDate(today(),3));
   if(assigneeFilter!==null)arr=arr.filter(t=>(t.assignee_id||0)===assigneeFilter);
   if(dueFilter)arr=arr.filter(t=>t.status!=='Done'&&t.due_date&&t.due_date<today());
   if(openOnly)arr=arr.filter(t=>t.status!=='Done');
   if (state.filter !== 'All') arr = arr.filter(t => t.status === state.filter);
-  if (state.phaseFilter !== 'All') arr = arr.filter(t => t.phase === state.phaseFilter);
   if (state.search)
     arr = arr.filter(t =>
       [t.title, t.description, t.assignee_name, t.phase, t.task_group, t.activity_type].join(' ').toLowerCase().includes(state.search.toLowerCase())
@@ -592,10 +614,69 @@ function filteredTasks() {
   return arr;
 }
 
+function renderTaskNotes(description, report = false) {
+  const blocks = splitLabNotes(description);
+  const section = ({label, text}) => label
+    ? `<section class="lab-block lab-${label.toLowerCase()}"><strong>${label}</strong><p>${esc(text) || '—'}</p></section>`
+    : `<p class="task-prose">${esc(text)}</p>`;
+  if (!report) return blocks.filter(b => b.text || b.label).map(section).join('');
+  const preamble = blocks.filter(b => !b.label && b.text);
+  return [...preamble, ...labLabels.map(label => ({
+    label, text: blocks.filter(b => b.label === label).map(b => b.text).filter(Boolean).join('\n')
+  }))].map(section).join('');
+}
+
+function phaseReport() {
+  const heading = [projectFilter() || state.workspace.name, collectionLabel(projectSpace.collection), state.phaseFilter === 'All' ? 'All phases' : state.phaseFilter].filter(Boolean).join(' · ');
+  return `<section class="lab-document"><header><p>${esc(heading)}</p><h2>Lab report</h2><button type="button" class="button secondary" data-print-report disabled>🖨️ Print / Save PDF</button></header><div data-report-body aria-live="polite">Loading phase tasks…</div></section>`;
+}
+
+async function loadPhaseReport(target) {
+  const params = new URLSearchParams({ project: projectFilter(), collection: projectSpace.collection,
+    phase: state.phaseFilter, mine: String(state.page === 'mine') });
+  try {
+    const { tasks } = await api('/lab-report?' + params);
+    if (!target.isConnected) return;
+    target.innerHTML = tasks.map(task => {
+      const images = task.images.map(file => `<figure><img src="/api/files/${encodeURIComponent(file.id)}/download?display=image" alt="${esc(file.name)}"><figcaption>${esc(file.name)}</figcaption></figure>`).join('');
+      return `<article><h3>${esc(task.title)}</h3>${renderTaskNotes(task.description, true)}${images}</article>`;
+    }).join('') || '<p>No tasks in this phase.</p>';
+    target.closest('.lab-document').querySelector('[data-print-report]').disabled = false;
+  } catch (error) {
+    target.textContent = error.message;
+    const retry = document.createElement('button');
+    retry.className = 'button secondary';
+    retry.textContent = 'Retry';
+    retry.onclick = () => { target.textContent = 'Loading phase tasks…'; loadPhaseReport(target); };
+    target.append(' ', retry);
+  }
+}
+
+document.addEventListener('click', async event => {
+  if (event.target.closest('[data-report-toggle]')) {
+    reportView = !reportView;
+    render();
+    document.querySelector('[data-report-toggle]')?.focus();
+  }
+  const print = event.target.closest('[data-print-report]');
+  if (print) {
+    print.disabled = true;
+    try {
+      const images = [...print.closest('.lab-document').querySelectorAll('img')];
+      await Promise.all(images.map(image => image.decode()));
+      if (print.isConnected) window.print();
+    } catch { toast('An attached image could not load. Refresh before printing.', true); }
+    finally { print.disabled = false; }
+  }
+});
+
 function tasksPage() {
   const controls=boardTools();
-  return pageHeading('',state.page==='mine'?'My work':'Tasks',state.page==='mine'?'Your assignments across this workspace.':'',libWritable()?'<button class="button solid" data-new-task>Create task</button>':'')+
-    `<section class="card panel tb-panel">${controls}<details class="project-filters" ${state.search||state.filter!=='All'||state.phaseFilter!=='All'||state.quickFilter?'open':''}><summary>Filter</summary><div class="filter-bar"><div class="search-box"><input class="field" id="task-search" placeholder="Search tasks..." value="${esc(state.search)}" /></div><select class="field" id="status-filter" aria-label="Filter by status"><option value="All">All statuses</option>${statuses.map(s => `<option ${state.filter === s ? 'selected' : ''}>${s}</option>`).join('')}</select><select class="field" id="phase-filter" aria-label="Filter by phase"><option value="All">All phases</option>${phases.map(p => `<option ${state.phaseFilter === p ? 'selected' : ''}>${p}</option>`).join('')}</select></div>${['mine','blocked','due'].map((id,i)=>'<button class="tiny-btn" aria-pressed="'+(state.quickFilter===id)+'" data-quick-task="'+id+'">'+['Assigned to me','Blocked','Due soon'][i]+'</button>').join('')} <button data-reset-board class="text-link">Clear filters</button></details><p id="task-count">${filteredTasks().length} tasks</p><div id="task-table-target">${boardContent()}</div></section>`;
+  const title = pageHeading('',state.page==='mine'?'My work':'Tasks',state.page==='mine'?'Your assignments across this workspace.':'',libWritable()?'<button class="button solid" data-new-task>+ New Task</button>':'');
+  const phaseBar = `<div class="lab-phase"><label>Research phase <select class="field" id="phase-filter" aria-label="Filter by phase"><option value="All">All phases</option>${phases.map(p => `<option ${state.phaseFilter === p ? 'selected' : ''}>${p}</option>`).join('')}</select></label><button type="button" class="button secondary" data-report-toggle aria-pressed="${reportView}">📄 Report View</button></div>`;
+  if (reportView) return title + phaseBar + phaseReport();
+  return title + phaseBar +
+    `<section class="card panel tb-panel">${controls}<details class="project-filters" ${state.search||state.filter!=='All'||state.phaseFilter!=='All'||state.quickFilter?'open':''}><summary>Filter</summary><div class="filter-bar"><div class="search-box"><input class="field" id="task-search" placeholder="Search tasks..." value="${esc(state.search)}" /></div><select class="field" id="status-filter" aria-label="Filter by status"><option value="All">All statuses</option>${statuses.map(s => `<option ${state.filter === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>${['mine','blocked','due'].map((id,i)=>'<button class="tiny-btn" aria-pressed="'+(state.quickFilter===id)+'" data-quick-task="'+id+'">'+['Assigned to me','Blocked','Due soon'][i]+'</button>').join('')} <button data-reset-board class="text-link">Clear filters</button></details><p id="task-count">${filteredTasks().length} tasks</p><div id="task-table-target">${boardContent()}</div></section>`;
 }
 function agentPage() {
   const messages = state.messages.length
@@ -1718,7 +1799,47 @@ function updateTaskUpload() {
   $('save-task').textContent = enabled && pendingTaskFiles.length ? 'Save task & upload' : 'Save task';
 }
 
+let editorGeneration = 0;
+function setupLabEditor(form) {
+  const generation = ++editorGeneration;
+  const field = form.elements.description;
+  const format = $('lab-format');
+  const status = $('lab-status');
+  status.textContent = '';
+  format.disabled = false;
+  format.removeAttribute('aria-busy');
+  const assign = value => {
+    field.value = value;
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    field.focus();
+  };
+  $('lab-template').onclick = () => {
+    const prefix = field.value.trimEnd();
+    const next = (prefix ? prefix + '\n\n' : '') + labText();
+    if (next.length > field.maxLength) { status.textContent = 'The template exceeds the description limit.'; return; }
+    assign(next);
+  };
+  format.onclick = async () => {
+    const notes = field.value;
+    if (!notes.trim()) { status.textContent = 'Enter some notes to format.'; field.focus(); return; }
+    format.disabled = true;
+    format.setAttribute('aria-busy', 'true');
+    status.textContent = 'Formatting…';
+    try {
+      const result = await api('/format-lab-report', { method: 'POST', body: { notes } });
+      if (generation !== editorGeneration || !$('task-dialog').open) return;
+      if (field.value !== notes) { status.textContent = 'Your notes changed. Format again to use the latest edits.'; return; }
+      assign(result.description);
+      status.textContent = result.mode === 'local' ? 'Formatted locally. Review before saving.' : 'Formatted. Review before saving.';
+    } catch (error) { if (generation === editorGeneration) status.textContent = error.message; }
+    finally {
+      if (generation === editorGeneration) { format.disabled = false; format.removeAttribute('aria-busy'); }
+    }
+  };
+}
+
 function attachTaskEditor(form) {
+  setupLabEditor(form);
   pendingTaskFiles = [];
   form.dataset.savedBody = '';
   $('task-report-files')?.remove();
@@ -2487,6 +2608,7 @@ drop.addEventListener('drop', e => {
 });
 
 
+let reportView = false;
 let boardView='List', selectedTasks=new Set(), undoStack=[],redoStack=[],activeWorkspace=null;
 let live=null, liveKey='', liveTimer, busyMutation=false;
 const taskById=id=>state.data.tasks.find(t=>t.id===Number(id));
@@ -2748,7 +2870,7 @@ function taskBoardRow(t){
   const concurrent=due&&t.status!=='Done'?state.data.tasks.filter(x=>x.status!=='Done'&&x.due_date===due).length:0;
 
   const menu=writable?'<details class="lib-menu"><summary aria-label="Actions for '+esc(t.title)+'">⋯</summary><div><button data-edit="'+t.id+'">Edit task</button><label>Move to<select class="field" data-card-status="'+t.id+'">'+statuses.map(v=>'<option '+(t.status===v?'selected':'')+'>'+v+'</option>').join('')+'</select></label><button class="danger" data-delete-task="'+t.id+'">Delete task</button></div></details>':'';
-  return '<article class="tb-row" draggable="'+writable+'" data-drag="'+t.id+'">'+pick(t)+'<div class="tb-name"><button class="text-link" data-edit="'+t.id+'">'+esc(t.title)+'</button></div><span class="tb-owner">'+esc(t.assignee_name||'Unassigned')+'</span>'+statusPill(t.status)+'<span class="tb-date '+(late?'late':'')+'" title="'+(concurrent>1?concurrent+' tasks due on this date':esc(due))+'">'+(late?'Overdue · ':'')+esc(due?shortDate(due+'T12:00:00'):'No due date')+'</span>'+menu+'</article>';
+  return '<article class="tb-row" draggable="'+writable+'" data-drag="'+t.id+'">'+pick(t)+'<div class="tb-name"><button class="text-link" data-edit="'+t.id+'">'+esc(t.title)+'</button>'+renderTaskNotes(t.description)+'</div><span class="tb-owner">'+esc(t.assignee_name||'Unassigned')+'</span>'+statusPill(t.status)+'<span class="tb-date '+(late?'late':'')+'" title="'+(concurrent>1?concurrent+' tasks due on this date':esc(due))+'">'+(late?'Overdue · ':'')+esc(due?shortDate(due+'T12:00:00'):'No due date')+'</span>'+menu+'</article>';
 }
 function boardContent(){
   const rows=filteredTasks();
