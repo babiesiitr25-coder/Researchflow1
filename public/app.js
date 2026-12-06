@@ -120,6 +120,7 @@ async function reload({ quiet = false } = {}) {
     const initialScroll=firstNavigation?history.state?.researchflow?.scroll||0:0;
     const dialogs = initializeNavigation();
     if(projectSpace.project&&!data.libraryProjects.includes(projectSpace.project)){chooseSpace();state.page='projects';}
+    if(projectSpace.collection&&!projectCollections(projectSpace.project).includes(projectSpace.collection))chooseSpace(projectSpace.project,'');
     renderWorkspaceHeader();
     renderSidebar();
     render();
@@ -231,12 +232,12 @@ function projectCollections(project){
   const settings=state.data.projectDetails?.find(p=>p.name===project);
   return [...new Set([...(settings?.collections||[]),...(state.data.libraryCollections||[]).filter(c=>c.project===project).map(c=>c.name),
     ...state.data.tasks.filter(t=>t.project===project).map(taskCollection),
-    ...state.data.files.filter(f=>fileOrganization(f).projects?.includes(project)).flatMap(fileCollections)].filter(Boolean))];
+    ...state.data.files.filter(f=>fileOrganization(f).projects?.includes(project)).flatMap(f=>projectFileCollections(f,project))].filter(Boolean))];
 }
 function projectMaterials(f){
   const {project,collection}=projectSpace;
   if(!project)return true;
-  if(projectFiles(f,project)&&(!collection||fileCollections(f).includes(collection)))return true;
+  if(projectFiles(f,project)&&(!collection||projectFileCollections(f,project).includes(collection)))return true;
   return state.data.tasks.some(t=>t.project===project&&(!collection||taskCollection(t)===collection)&&t.attachment_ids?.includes(f.id));
 }
 function projectNote(n){
@@ -271,7 +272,7 @@ function projectCards(names){
   const pins=readPersonal('pinned-projects',[]);
   return '<div class="project-grid">'+names.map(p=>'<article class="project-card"><div>'+spaceButton('open',p,p,'project-title')+
     '<small>'+projectCollections(p).length+' collections · '+state.data.tasks.filter(t=>t.project===p).length+' tasks</small></div>'+
-    spaceButton('pin',pins.includes(p)?'Unpin':'Pin',p)+'</article>').join('')+'</div>';
+    spaceButton('pin',pins.includes(p)?'Unpin':'Pin',p)+(libWritable()?renameButton('project',p)+spaceButton('delete-project','Delete project',p,'tiny-btn danger'):'')+'</article>').join('')+'</div>';
 }
 function projectDirectory(){
   const projects=state.data.libraryProjects||[],home=state.page==='home';
@@ -286,8 +287,8 @@ function projectHeader(){
   const {project,collection}=projectSpace,info=projectInfo(),tabs=[['project','Overview'],['tasks','Tasks'],['files','Materials'],['notes','Notes']];
   for(const [page,tool] of [['writing','Writing'],['qualitative','Qualitative analysis'],['analysis','Data analysis']])if(info.tools?.includes(tool))tabs.push([page,tool]);
   return '<header class="project-header"><div>'+spaceButton('workspace','Projects','projects','text-link')+' / '+spaceButton('overview',project,'','text-link')+(collection?' / '+esc(collectionLabel(collection)):'')+
-    '</div><div class="project-line"><h1>'+esc(project)+'</h1>'+spaceButton('tab','Ask AI','agent')+(libWritable()?spaceButton('settings','Project settings'):'')+'</div>'+
-    '<label>Collection <select class="field" id="shared-collection"><option value="">All collections</option>'+projectCollections(project).map(n=>'<option value="'+esc(n)+'" '+(n===collection?'selected':'')+'>'+esc(collectionLabel(n))+'</option>').join('')+'</select></label>'+
+    '</div><div class="project-line"><h1>'+esc(project)+'</h1>'+spaceButton('tab','Ask AI','agent')+(libWritable()?spaceButton('settings','Project settings')+renameButton('project',project,'Rename project')+spaceButton('delete-project','Delete project',project,'tiny-btn danger'):'')+'</div>'+
+    '<label>Collection <select class="field" id="shared-collection"><option value="">All collections</option>'+projectCollections(project).map(n=>'<option value="'+esc(n)+'" '+(n===collection?'selected':'')+'>'+esc(collectionLabel(n))+'</option>').join('')+'</select></label>'+(collection&&libWritable()?collectionDeleteButton(collection):'')+
     '<nav class="project-tabs">'+tabs.map(([page,label])=>spaceButton('tab',label,page,'tiny-btn'+(page===state.page?' chosen':''))).join('')+'</nav></header>';
 }
 function projectOverview(){
@@ -298,9 +299,141 @@ function projectOverview(){
   const upcoming=tasks.filter(t=>t.status!=='Done').sort((a,b)=>(a.due_date||'9999').localeCompare(b.due_date||'9999')).slice(0,6);
   return '<section class="card panel">'+(info.objective?'<p>'+esc(info.objective)+'</p>':'')+'<div class="project-line"><h2>'+esc(collectionLabel(collection)||'Collections')+'</h2>'+(libWritable()?spaceButton('collection','Add collection'):'')+'</div>'+
     (collection?'<p>'+tasks.length+' tasks · '+files.length+' materials · '+notes.length+' notes</p>'+files.slice(0,5).map(f=>recordLink('file',f.id)).join(' ')+notes.slice(0,5).map(n=>recordLink('note',n.id)).join(' '):
-    '<div class="project-grid">'+names.map(n=>spaceButton('select',collectionLabel(n),n,'project-card project-title')).join('')+'</div>'+(names.length?'':'<p>Add a collection for a theme, chapter, study or phase.</p>'))+'</section>'+
+    '<div class="project-grid">'+names.map(n=>'<div class="project-card">'+spaceButton('select',collectionLabel(n),n,'project-title')+(libWritable()?collectionDeleteButton(n):'')+'</div>').join('')+'</div>'+(names.length?'':'<p>Add a collection for a theme, chapter, study or phase.</p>'))+'</section>'+
     '<div class="two-col section-spacer"><section class="card panel"><h2>Upcoming work</h2>'+ (upcoming.map(t=>'<p>'+recordLink('task',t.id)+' '+esc(t.due_date||'')+'</p>').join('')||'<p>No upcoming tasks.</p>')+'</section>'+
     '<section class="card panel"><h2>Recent activity</h2>'+(activity.length?activityRows(activity):'<p>No activity in this selection yet.</p>')+'</section></div>';
+}
+function renameButton(kind,value,label='Rename'){
+  return libWritable()?spaceButton('rename-'+kind,label,value):'';
+}
+async function renameRecord(kind,value){
+  const project=projectSpace.project||collectionProject(value);
+  const file=kind==='file'?state.data.files.find(f=>f.id===Number(value)):null;
+  const oldName=file?.original_name||(kind==='workspace'?state.workspace.name:value);
+  const current=kind==='collection'&&project?(state.data.projectDetails.find(p=>p.name===project)?.labels?.[value]||value):oldName;
+  const suffix=file?(oldName.match(/(?:\.analysis\.txt|\.[^.]+)$/i)?.[0]||''):'';
+  const input=prompt('Rename '+kind+(suffix?' ('+suffix+' is kept)':''),suffix?current.slice(0,-suffix.length):current);
+  if(!input?.trim())return;
+  const name=input.trim()+suffix;
+  if(name===current)return;
+  if(kind==='collection'&&project){
+    const labels=state.data.projectDetails.find(p=>p.name===project)?.labels||{};
+    if(projectCollections(project).some(n=>n!==value&&(labels[n]||n).toLowerCase()===name.toLowerCase()))throw Error('A collection already has that name');
+  }
+  const ws=state.workspace.id;
+  await api('/rename',{method:'POST',body:{kind,id:file?.id,oldName,project,name}});
+  if(state.workspace.id!==ws)return;
+  if(kind==='project'){
+    for(const key of ['pinned-projects','recent-projects'])writePersonal(key,readPersonal(key,[]).map(p=>p===oldName?name:p));
+    const last=readPersonal('last-project',{});if(last.project===oldName)writePersonal('last-project',{...last,project:name});
+    if(projectSpace.project===oldName)chooseSpace(name,projectSpace.collection);
+    if(libraryState().project===oldName)libraryState().project=name;
+    for(const key of Object.keys(localStorage).filter(k=>k.startsWith('rf.analysis.draft.'))){
+      try{
+        const parts=JSON.parse(key.slice('rf.analysis.draft.'.length));
+        if(parts[0]!==state.user.id||parts[1]!==ws||parts[2]!==oldName)continue;
+        parts[2]=name;const dest='rf.analysis.draft.'+JSON.stringify(parts);
+        if(!localStorage.getItem(dest)){localStorage.setItem(dest,localStorage.getItem(key));localStorage.removeItem(key);}
+      }catch{}
+    }
+  }
+  if(kind==='workspace'){const item=state.workspaces.find(w=>w.id===ws);if(item)item.name=name;}
+  if(kind==='collection'&&!project&&libraryState().collection===oldName)libraryState().collection=name;
+  await reload();toast('Renamed '+kind);
+  if(file&&$('library-dialog')?.open){
+    const updated=state.data.files.find(f=>f.id===file.id);
+    if(updated){if($('library-dialog').dataset.visual)openVisual(updated);else libPreview(updated);}
+  }
+}
+
+function visualPanel(files){
+  const visuals=files.filter(f=>imageSource(f)||labSaved(f)||labSource(f));
+  const item=f=>'<button type="button" class="project-card" data-visual="'+f.id+'">'+
+    (imageSource(f)?'<img loading="lazy" width="72" height="54" style="object-fit:contain" src="/api/files/'+f.id+'/preview" alt="">':'')+
+    '<span>'+esc(f.original_name)+'<small>'+esc(imageSource(f)?'Image':labSaved(f)?'Saved chart':'Chart data')+'</small></span></button>';
+  return '<details class="explorer-section" '+(libraryState().visualsOpen?'open':'')+' data-visual-panel><summary>Images and charts ('+visuals.length+')</summary><div class="project-grid">'+
+    (visuals.map(item).join('')||'<p>No images or chart data in this selection.</p>')+'</div></details>';
+}
+document.addEventListener('toggle',e=>{if(e.target.hasAttribute?.('data-visual-panel'))libraryState().visualsOpen=e.target.open;},true);
+async function openVisual(file){
+  const id=file.id,image=imageSource(file),write=libWritable(),workspace=state.workspace.id;
+  const dlg=libDialog(file.original_name,'<div class="rf-tools">'+
+    (labSource(file)||labSaved(file)?'<button class="button solid" data-lab-file="'+id+'">Edit chart in Data analysis</button>':'')+
+    (write?renameButton('file',id)+'<button class="tiny-btn" data-visual-task>Create linked task</button>':'')+
+    '<button class="tiny-btn" data-download="'+id+'">Download</button></div>'+
+    (image?'<figure style="margin:1rem 0;overflow:auto"><div data-picture style="position:relative;display:table;margin:auto;max-width:100%"><img alt="'+esc(file.original_name)+'" src="/api/files/'+id+'/preview" style="display:block;max-width:100%;height:auto"><div data-markers></div></div></figure><button class="tiny-btn" data-zoom>Zoom image</button>':'<p>Open this file in Data analysis to view the figure, edit the data or chart settings, and save a version.</p>')+
+    '<h3>Tags</h3>'+(write?'<form data-tags><label>Tags, separated by commas<input class="field" name="tags" value="'+esc((file.tags||[]).join(', '))+'"></label> <button class="tiny-btn">Save tags</button></form>':esc((file.tags||[]).join(', ')||'No tags'))+
+    '<h3>Comments and annotations</h3><div data-comments aria-live="polite">Loading comments…</div>'+
+    (write?'<form data-comment><label>Comment<textarea class="field" name="body" maxlength="4000" required></textarea></label>'+
+    (image?'<button type="button" class="tiny-btn" data-point>Mark a point on the image</button>':'')+' <button class="button solid">Post comment</button></form>':'')+
+    '<p role="status"></p>'+(write?'<button class="tiny-btn danger" data-delete-file="'+id+'">Delete file</button>':''));
+  dlg.dataset.visual=id;dlg.style.width='min(880px,95vw)';
+  let point=null,placing=false,comments=[];
+  const status=dlg.querySelector('[role=status]');
+  async function list(){
+    comments=await api('/files/'+id+'/comments');
+    const controls=c=>write&&(c.author_id===state.user.id||state.workspace.role==='owner')?
+      ' <button class="tiny-btn" data-edit-comment="'+c.id+'">Edit</button> <button class="tiny-btn danger" data-remove-comment="'+c.id+'">Delete</button>':'';
+    dlg.querySelector('[data-comments]').innerHTML=comments.map((c,i)=>'<p><strong>'+esc(c.name||'Member')+'</strong> '+(c.x!=null?' · Point '+(i+1)+' · ':'')+esc(c.body)+controls(c)+'</p>').join('')||'<p>No comments yet.</p>';
+    if(image)dlg.querySelector('[data-markers]').innerHTML=comments.map((c,i)=>c.x==null?'':'<span title="'+esc(c.body)+'" style="position:absolute;transform:translate(-50%,-50%);left:'+Number(c.x)+'%;top:'+Number(c.y)+'%;background:#164e45;color:white;border:2px solid white;border-radius:1rem;padding:0 .35rem">'+(i+1)+'</span>').join('');
+  }
+  const mutate=async payload=>{
+    if(state.workspace.id!==workspace)throw Error('Workspace changed');
+    await api('/files/'+id+'/comments',{method:'POST',body:payload});await list();
+  };
+  dlg.addEventListener('submit',async e=>{
+    e.preventDefault();const form=e.target;if(form.inert)return;form.inert=true;
+    try{
+      if(form.hasAttribute('data-tags')){
+        const tags=[...new Set(form.elements.tags.value.split(',').map(t=>t.trim()).filter(Boolean))];
+        if(tags.length>25||tags.some(t=>t.length>40))throw Error('Use up to 25 tags of 40 characters each');
+        await libPatch(id,{tags});await reload({quiet:true});status.textContent='Tags saved';
+      }else{
+        await mutate({body:form.elements.body.value,...point});form.reset();point=null;placing=false;status.textContent='Comment saved';
+      }
+    }catch(error){status.textContent=error.message;}finally{form.inert=false;}
+  });
+  dlg.addEventListener('click',async e=>{
+    const b=e.target.closest('button'),picture=e.target.closest('[data-picture]');
+    try{
+      if(picture&&placing){
+        const r=picture.getBoundingClientRect();point={x:100*(e.clientX-r.left)/r.width,y:100*(e.clientY-r.top)/r.height};
+        placing=false;status.textContent='Point selected. Enter a comment and post it.';dlg.querySelector('textarea').focus();return;
+      }
+      if(!b)return;
+      if(b.hasAttribute('data-point')){placing=true;status.textContent='Click the location on the image to annotate.';}
+      if(b.hasAttribute('data-zoom')){const box=dlg.querySelector('[data-picture]');box.style.maxWidth=box.style.maxWidth==='100%'?'none':'100%';b.textContent=box.style.maxWidth==='100%'?'Zoom image':'Fit image';}
+      if(b.hasAttribute('data-visual-task')){dlg.close();openTask({title:'Review '+file.original_name,source_ids:[id]});}
+      if(b.dataset.editComment||b.dataset.removeComment){
+        const c=comments.find(row=>row.id===Number(b.dataset.editComment||b.dataset.removeComment));
+        if(b.dataset.editComment){const body=prompt('Edit comment',c.body);if(body?.trim())await mutate({action:'edit',id:c.id,previous:c.body,body});}
+        else if(confirm('Delete this comment and its marker?'))await mutate({action:'delete',id:c.id,previous:c.body});
+      }
+    }catch(error){status.textContent=error.message;}
+  });
+  try{await list();}catch(error){status.textContent=error.message;}
+}
+document.addEventListener('click',e=>{
+  const button=e.target.closest('[data-visual]');
+  if(button?.tagName==='BUTTON'){const file=state.data.files.find(f=>f.id===Number(button.dataset.visual));if(file)openVisual(file);}
+});
+
+function collectionDeleteButton(name){
+  return renameButton('collection',name)+spaceButton('delete-collection','Delete collection',name,'tiny-btn danger');
+}
+async function deleteCollection(project,name){
+  const workspaceId=state.workspace.id;
+  const label=project?state.data.projectDetails?.find(p=>p.name===project)?.labels?.[name]||name:name;
+  const where=project?' from “'+project+'”':' everywhere in this workspace, including projects with the same collection name';
+  if(!confirm('Delete collection “'+label+'”'+where+'? Tasks, files and notes will be kept. Its subfolders and task group paths will be removed.'))return;
+  await api('/library/delete-collection',{method:'POST',body:{workspaceId,project,name}});
+  if(state.workspace.id!==workspaceId)return;
+  if(projectSpace.collection===name&&(!project||projectSpace.project===project)){
+    chooseSpace(projectSpace.project,'');
+    writePersonal('last-project',{...projectSpace});
+  }
+  if(libraryState().collection===name)libraryState().collection='';
+  await reload();toast('Collection deleted');
 }
 function projectForm(action){
   const create=action==='create',add=action==='collection',info=projectInfo();
@@ -320,6 +453,13 @@ function projectForm(action){
 document.addEventListener('click',e=>{
   const el=e.target.closest('[data-space]');if(!el)return;
   const {space:action,value}=el.dataset;
+  if(action.startsWith('rename-')&&libWritable()){renameRecord(action.slice(7),value).catch(e=>toast(e.message,true));return;}
+  if(action==='delete-collection'&&libWritable()){
+    deleteCollection(projectSpace.project||collectionProject(value),value).catch(e=>toast(e.message,true));return;
+  }
+  if(action==='delete-project'&&libWritable()){
+    confirmLibraryDeletion('project',[],value).catch(e=>toast(e.message,true));return;
+  }
   if(action==='workspace'){
     chooseSpace();
     if(value==='files')Object.assign(libraryState(),{project:'',collection:'',browseFiles:true,unfiled:false});
@@ -357,6 +497,7 @@ function applyLocation(loc) {
   if (!loc || !['home','projects','project','mine','writing','qualitative','overview','tasks','files','notes','analysis','activity','agent','team'].includes(loc.page)) loc={page:'projects'};
   const saved=loc.space||{};
   chooseSpace(state.data.libraryProjects?.includes(saved.project)?saved.project:'',saved.project?saved.collection||'':'');
+  if(projectSpace.collection&&!projectCollections(projectSpace.project).includes(projectSpace.collection))chooseSpace(projectSpace.project,'');
   if(!projectSpace.project&&loc.page==='project')loc={page:'projects'};
   state.page=loc.page;
   if(['tasks','mine'].includes(loc.page)){
@@ -469,6 +610,45 @@ new MutationObserver(changes=>{
   if(state.user && navigationScope===personalKey('navigation'))writeNavigation('replaceState',workspaceLocation(),openDialogs());
 }).observe(document.body,{subtree:true,attributes:true,attributeFilter:['open']});
 document.addEventListener('click',e=>{if(e.target.closest('#workspace-back'))workspaceBack();});
+let folderView={scope:'',id:null,open:false};
+function folderPanel(){
+  const {project,collection}=projectSpace,scope=JSON.stringify([state.workspace.id,project,collection]);
+  if(folderView.scope!==scope)folderView={scope,id:null,open:false};
+  const folders=(state.data.folders||[]).filter(f=>f.project===project&&f.collection===collection);
+  const active=folders.find(f=>f.id===folderView.id);folderView.id=active?.id||null;
+  const button=(action,label,id='')=>'<button type="button" class="tiny-btn" data-folder="'+action+'" data-id="'+id+'">'+esc(label)+'</button>';
+  const children=folders.filter(f=>f.parent===folderView.id);
+  const path=[];for(let f=active;f;f=folders.find(p=>p.id===f.parent))path.unshift(f);
+  const records=(state.data.folderItems||[]).filter(r=>r.folder_id===folderView.id);
+  const tools=libWritable()?button('new',active?'New subfolder':'New folder')+(active?button('rename','Rename folder')+button('delete','Delete folder'):''):'';
+  return '<details class="card panel" data-folder-tree '+(folderView.open?'open':'')+'><summary>Folders</summary><nav class="rf-tools">'+button('open','Folders')+path.map(f=>' / '+button('open',f.name,f.id)).join('')+'</nav><div class="rf-tools">'+tools+'</div><div class="project-grid">'+children.map(f=>button('open','▸ '+f.name,f.id)).join('')+'</div>'+
+    records.map(r=>{const kind=r.task_id?'task':r.note_id?'note':'file',id=r[kind+'_id'];return '<p>'+recordLink(kind,id)+(libWritable()?button('remove','Remove from folder',kind+'-'+id):'')+'</p>';}).join('')+
+    (active&&libWritable()?'<form data-folder-add><label>Add an item <select class="field" name="item" required><option value="">Choose a task, note or file</option>'+
+    [['task',state.data.tasks.filter(t=>(!project||t.project===project)&&(!collection||taskCollection(t)===collection))],['note',state.data.notes.filter(projectNote)],['file',state.data.files.filter(projectMaterials)]].map(([k,items])=>'<optgroup label="'+k+'">'+items.filter(r=>!records.some(i=>i[k+'_id']===r.id)).map(r=>'<option value="'+k+'-'+r.id+'">'+esc(k==='note'?notebookMetaTitle(r):r.title||r.original_name)+'</option>').join('')+'</optgroup>').join('')+'</select></label> <button class="tiny-btn">Add to folder</button></form>':'')+'</details>';
+}
+function notebookMetaTitle(note){
+  const meta=String(note.body||'').match(/<!-- ResearchFlow notebook (.*?) -->/);
+  if(meta){try{return JSON.parse(meta[1]).title||'Untitled note';}catch{}}
+  return String(note.body||'Note').slice(0,80);
+}
+async function folderAction(action,value){
+  const id=folderView.id,folder=state.data.folders.find(f=>f.id===id);
+  if(action==='open'){folderView.id=Number(value)||null;folderView.open=true;render();return;}
+  const body={...projectSpace,id,action};
+  if(action==='new'||action==='rename'){
+    body.name=prompt(action==='new'?'New folder name':'Rename folder',action==='rename'?folder.name:'')?.trim();if(!body.name)return;
+    if(action==='new'){body.action='create';body.parent=id;}
+  }else if(action==='delete'){
+    if(!confirm('Delete “'+folder.name+'” and its subfolders? The linked tasks, notes and files will be kept.'))return;
+  }else{const [kind,num]=value.split('-');body.kind=kind;body.record=Number(num);}
+  await api('/folders',{method:'POST',body});
+  if(action==='delete')folderView.id=folder.parent;
+  folderView.open=true;await reload();
+}
+document.addEventListener('toggle',e=>{if(e.target.hasAttribute?.('data-folder-tree'))folderView.open=e.target.open;},true);
+document.addEventListener('click',e=>{const b=e.target.closest('[data-folder]');if(b)folderAction(b.dataset.folder,b.dataset.id).catch(err=>toast(err.message,true));});
+document.addEventListener('submit',e=>{if(e.target.hasAttribute('data-folder-add')){e.preventDefault();folderAction('add',e.target.elements.item.value).catch(err=>toast(err.message,true));}});
+
 function render() {
   if (!state.user) return;
   document.querySelectorAll('[data-page]').forEach(b => b.classList.toggle('active', b.dataset.page === state.page));
@@ -498,6 +678,7 @@ function render() {
       team: teamPage
     }[state.page] || overviewPage
   )();
+  if(!['activity','team','agent'].includes(state.page)){const heading=$('content').querySelector('.project-header,.page-header,.library-heading');if(heading)heading.insertAdjacentHTML('afterend',folderPanel());else $('content').insertAdjacentHTML('afterbegin',folderPanel());}
   const reportBody = $('content').querySelector('[data-report-body]');
   if (reportBody) loadPhaseReport(reportBody);
   if(['analysis','qualitative'].includes(state.page)) drawAnalysis();
@@ -992,7 +1173,6 @@ function uploadFeedback() {
   return '<p>' + (current ? 'Uploading ' + esc(current) + '… · ' : '') + done + ' of ' + total + ' uploaded</p>' +
     failures.map(message => '<div class="small-text">' + esc(message) + '</div>').join('');
 }
-const libDefaults = ['Literature Review','Chai Parametric Runs','Pulse Loading Models'];
 let libraryScope, library;
 function libraryState() {
   const key = personalKey('library');
@@ -1005,7 +1185,9 @@ function libraryState() {
 const libWritable = () => state.workspace.role !== 'viewer';
 const fileOrganization = f => f.citation_meta?.library || {};
 const fileCollections = f => fileOrganization(f).collections || [];
-const libNames = () => [...new Set([...projectCollections(projectSpace.project),...(state.data.libraryReset?[]:libDefaults),...(state.data.libraryCollections||[]).map(c=>c.name),...(state.data.libraryReset?[]:readPersonal('empty-collections',[])),...state.data.files.flatMap(fileCollections)])];
+const projectFileCollections = (file,project) => fileCollections(file).filter(n=>!fileOrganization(file).excludedCollections?.[project]?.includes(n));
+const suggestedCollections = () => state.data.libraryReset?[]:['Literature Review','Chai Parametric Runs','Pulse Loading Models',...readPersonal('empty-collections',[])].filter(n=>!state.data.removedCollectionSuggestions?.includes(n));
+const libNames = () => [...new Set([...projectCollections(projectSpace.project),...suggestedCollections(),...(state.data.libraryCollections||[]).map(c=>c.name),...state.data.files.flatMap(fileCollections)])];
 const collectionProject = name => (state.data.libraryCollections||[]).find(c=>c.name===name)?.project || '';
 const projectFiles = (file,project) => {
   const projects=fileOrganization(file).projects||[];
@@ -1056,7 +1238,7 @@ function libMenu(f){
   return `<details class="lib-menu"><summary aria-label="More actions for ${esc(f.original_name)}">⋮</summary><div>
     <button data-open-review="${id}">Analyze file</button>
     <label>Reading status ${libSelector(f)}</label><label>Project phase ${libSelector(f,true)}</label>
-    ${libWritable()?libButton('to-project',id,'Add to project')+libButton('tags',id,'Tag file'):''}
+    ${libWritable()?renameButton('file',id)+libButton('to-project',id,'Add to project')+libButton('tags',id,'Tag file'):''}
     ${canCite(f)?`<button data-copy-bibtex="${id}">Copy BibTeX</button>`:''}<button data-download="${id}">Download</button>${labFileButton(f)}
     ${libWritable()?`<button data-lib-action="assign" data-value="${id}">Add to Collection</button><button class="danger" data-delete-file="${id}">Delete</button>`:''}</div></details>`;
 }
@@ -1136,8 +1318,8 @@ function librarySettings(project){
     (state.workspace.role==='owner'?libButton('reset-library','','Manage / Reset Library'):'');
   return actions?'<details class="lib-menu"><summary aria-label="Library settings">⋮</summary><div>'+actions+'</div></details>':'';
 }
-async function confirmLibraryDeletion(mode,ids=[]){
-  const workspaceId=state.workspace.id,project=mode==='project'?library.project:undefined;
+async function confirmLibraryDeletion(mode,ids=[],targetProject=library.project){
+  const workspaceId=state.workspace.id,project=mode==='project'?targetProject:undefined;
   const scope={mode,workspaceId,project,ids};
   const summary=await api('/library/manage',{method:'POST',body:{...scope,preview:true}});
   if(state.workspace.id!==workspaceId)return;
@@ -1193,7 +1375,7 @@ function filesPage(){
   ${!l.project&&libWritable()?libButton('new-project','','+ New project'):''}
   ${l.project&&libWritable()?libButton('add-project-files','','Add from library'):''}
   ${libWritable()?'<details class="lib-filter-menu"><summary class="button solid">+ Add Research</summary><div class="lib-filter-panel library-add">':''}
-  ${libWritable() ? `<button id="browse-files" title="Upload research files up to 15 MiB each" class="button solid">+ Upload Files</button><input type="file" multiple hidden id="file-input" accept=".pdf,.docx,.xlsx,.csv,.tsv,.txt,.md,.json,.inp,.dat,.log,.sta,.msg,.odb,.py,.png,.jpg,.jpeg,.zip,.mp3,.wav,.m4a,.ogg,.mp4,.webm">
+  ${libWritable() ? `<button id="browse-files" title="Upload research files up to 15 MiB each" class="button solid">+ Upload Files</button><input type="file" multiple hidden id="file-input" accept=".pdf,.docx,.xlsx,.csv,.tsv,.txt,.md,.json,.inp,.dat,.log,.sta,.msg,.odb,.py,.png,.jpg,.jpeg,.webp,.gif,.zip,.mp3,.wav,.m4a,.ogg,.mp4,.webm">
   <input id="source-identifier" class="field" aria-label="Import DOI / arXiv ID" placeholder="Import DOI / arXiv ID"><button class="button secondary" id="import-reference">Import</button>` : ''}${libWritable()?'</div></details>':''}${librarySettings(l.project)}</div></header>
   <div id="upload-feedback" role="status">${uploadFeedback()}</div>
   ${projectSpace.project?'':projectNavigation(all)}
@@ -1203,11 +1385,11 @@ function filesPage(){
   <div class="lib-chips">${top.map(([t])=>libButton('tag',t,'#'+t,l.tag===t)).join('')}${['Has Notes','Pinned','Unreviewed'].map(flag).join('')}</div>
   </div></details></div>
 
-  <div class="explorer-results"><div id="lib-active" class="lib-chips">${libActive()}</div>
+  <div class="explorer-results"><div id="lib-active" class="lib-chips">${libActive()}${l.collection&&!projectSpace.project&&libWritable()?collectionDeleteButton(l.collection):''}</div>
   <div class="lib-view"><input type="checkbox" id="lib-select-all" aria-label="Select all matching files" ${shown.length&&shown.every(f=>state.selectedFiles.includes(f.id))?'checked':''} ${shown.length?'':'disabled'}><strong id="lib-count">${shown.length} of ${all.length} files</strong>
   <details class="lib-menu rf-display"><summary>View options</summary><div><label>Sort <select class="lib-pill" id="lib-sort">${libOptions(libSorts,l.sort)}</select></label><label>Group by <select class="lib-pill" id="lib-group">${libOptions(libGroups,l.group)}</select></label>
   <button class="lib-chip ${state.libView==='list'?'chosen':''}" data-lib-view="list">List View</button><button class="lib-chip ${state.libView==='matrix'?'chosen':''}" data-lib-view="matrix">Literature Matrix</button></div></details></div>
-  <div id="lib-files-target">${!shown.length&&l.project&&!state.libSearch&&!l.flags.size&&!l.tag&&!l.collection&&state.libStatusFilter==='All'?empty('▤',state.libPhaseFilter==='All'?'No files in this project yet':'No files in '+state.libPhaseFilter+' yet',libWritable()?'Add existing files or upload a file to this subsection.':'Files added by your team will appear here.'):groupedLibrary(shown)}</div></div></section>${libBulk()}${renderActiveReviewDrawer()}${renderComparisonPanel()}`;
+  <div id="visual-panel">${visualPanel(shown)}</div><div id="lib-files-target">${!shown.length&&l.project&&!state.libSearch&&!l.flags.size&&!l.tag&&!l.collection&&state.libStatusFilter==='All'?empty('▤',state.libPhaseFilter==='All'?'No files in this project yet':'No files in '+state.libPhaseFilter+' yet',libWritable()?'Add existing files or upload a file to this subsection.':'Files added by your team will appear here.'):groupedLibrary(shown)}</div></div></section>${libBulk()}${renderActiveReviewDrawer()}${renderComparisonPanel()}`;
 }
 function libSuggestions(){
   const q=state.libSearch.trim().toLowerCase(),box=$('lib-suggest');
@@ -1230,6 +1412,7 @@ function libDialog(title,body,drawer=false){
   document.body.append(dlg);dlg.addEventListener('close',()=>dlg.remove(),{once:true});dlg.showModal();return dlg;
 }
 function libPreview(f){
+  if(imageSource(f)){openVisual(f);return;}
   const meta=f.citation_meta||{},w=libWritable();
   const entries=Object.entries(meta).filter(([k,v])=>k!=='library'&&v!==null&&v!=='');
   const dlg=libDialog(f.original_name,`<dl><dt>File type</dt><dd>${esc(f.mime_type)} · ${formatBytes(f.bytes)}</dd><dt>Uploaded</dt><dd>${esc(f.uploader_name)} · ${timeDate(f.created_at)}</dd>
@@ -1239,23 +1422,23 @@ function libPreview(f){
   <label>Tags (comma-separated)<input class="field" name="tags" value="${esc((f.tags||[]).join(', '))}"></label>
   <label>Reading status<select class="field" name="status">${libOptions(readingStatuses,f.reading_status||'To Read')}</select></label>
   <label>Project phase<select class="field" name="phase">${libOptions(phases,f.project_phase||'Other')}</select></label>
-  <fieldset><legend>Collections</legend>${libNames().map(n=>`<label><input type="checkbox" name="collection" value="${esc(n)}" ${fileCollections(f).includes(n)?'checked':''}> ${esc(n)}</label>`).join('')}</fieldset>
+  <fieldset><legend>Collections</legend>${libNames().map(n=>`<label><input type="checkbox" name="collection" value="${esc(n)}" ${projectFileCollections(f,projectSpace.project).includes(n)?'checked':''}> ${esc(n)}</label>`).join('')}</fieldset>
   ${w?'<button class="button solid">Save changes</button>':''}</fieldset></form>
   <p>Linked tasks ${state.data.tasks.filter(t=>t.source_ids?.includes(f.id)).map(t=>recordLink('task',t.id)).join(' ')||'—'}</p>
-  <footer><button class="tiny-btn" data-file-question="${f.id}">Ask AI</button> ${labFileButton(f)} <button class="button solid" data-open-review="${f.id}">✧ Analyze</button> <button class="button secondary" data-download="${f.id}">Download</button></footer>`,true);
+  <footer>${w?'<button class="tiny-btn danger" data-delete-file="'+f.id+'">Delete file</button>':''} <button class="tiny-btn" data-file-question="${f.id}">Ask AI</button> ${labFileButton(f)} <button class="button solid" data-open-review="${f.id}">✧ Analyze</button> <button class="button secondary" data-download="${f.id}">Download</button></footer>`,true);
   dlg.dataset.previewId=f.id;
   dlg.querySelector('[data-open-review]').addEventListener('click',()=>dlg.close());
   dlg.querySelector('form').onsubmit=async e=>{
     e.preventDefault();const form=e.target,values=new FormData(form),tags=[...new Set(values.get('tags').split(',').map(x=>x.trim()).filter(Boolean))];
     if(tags.length>25||tags.some(t=>t.length>40))return toast('Use up to 25 tags of 40 characters each.',true);
-    const selected=values.getAll('collection'),before=fileCollections(f);
+    const selected=values.getAll('collection'),before=projectFileCollections(f,projectSpace.project);
     const patch={};
     for(const [k,v,old] of [['user_notes',values.get('notes'),f.user_notes||''],['reading_status',values.get('status'),f.reading_status||'To Read'],['project_phase',values.get('phase'),f.project_phase||'Other']])if(v!==old)patch[k]=v;
     if(JSON.stringify(tags)!==JSON.stringify(f.tags||[]))patch.tags=tags;
     form.querySelector('button').disabled=true;
     try{
       if(Object.keys(patch).length)await libPatch(f.id,patch);
-      for(const n of selected.filter(n=>!before.includes(n)))await libPatch(f.id,{library:{add:n}});
+      for(const n of selected.filter(n=>!before.includes(n)))await libPatch(f.id,{library:{add:n,project:projectSpace.project}});
       for(const n of before.filter(n=>!selected.includes(n)))await libPatch(f.id,{library:{remove:n}});
       dlg.close();await reload({quiet:true});toast('File details saved');
     }catch(err){toast(err.message,true);form.querySelector('button').disabled=false;}
@@ -1288,7 +1471,7 @@ document.addEventListener('click',async e=>{
     if(a==='preview'){if(f)libPreview(f);return;}
     if(a==='pin'){b.disabled=true;await libPatch(id,{library:{pinned:!libFlags.Pinned(f)}});await reload({quiet:true});return;}
     if(a==='assign'||a==='phase'||a==='status'){
-      libChoice({assign:'Add to Collection',phase:'Change Phase',status:'Change Status'}[a],a==='assign'?libNames():a==='phase'?phases:readingStatuses,value=>libBatch(ids,id=>libPatch(id,a==='assign'?{library:{add:value}}:{[a==='phase'?'project_phase':'reading_status']:value})));return;
+      libChoice({assign:'Add to Collection',phase:'Change Phase',status:'Change Status'}[a],a==='assign'?libNames():a==='phase'?phases:readingStatuses,value=>libBatch(ids,id=>libPatch(id,a==='assign'?{library:{add:value,project:projectSpace.project}}:{[a==='phase'?'project_phase':'reading_status']:value})));return;
     }
     if(a==='analyze-selection'){
       if(ids.length)await handleAgent('Analyze the selected research files. Summarize the evidence for each file and cite its source.',ids);
@@ -1395,7 +1578,7 @@ document.addEventListener('drop',async e=>{
   if(state.page!=='files')return;libEndDrag();
   if(e.dataTransfer.files.length){e.preventDefault();if(libWritable())uploadFiles(Array.from(e.dataTransfer.files));return;}
   const target=e.target.closest('[data-lib-action="collection"]'),id=Number(e.dataTransfer.getData('application/x-researchflow-file'));
-  if(libWritable()&&target?.dataset.value&&state.data.files.some(f=>f.id===id)){e.preventDefault();await libBatch([id],id=>libPatch(id,{library:{add:target.dataset.value}}));}
+  if(libWritable()&&target?.dataset.value&&state.data.files.some(f=>f.id===id)){e.preventDefault();await libBatch([id],id=>libPatch(id,{library:{add:target.dataset.value,project:projectSpace.project}}));}
 });
 
 const libraryStyle=document.createElement("style");
@@ -1844,7 +2027,7 @@ function teamPage() {
   const wsName = state.workspace?.name || 'Research Workspace';
 
   return `${pageHeading('COLLABORATION', 'Research team', `Manage members for ${wsName}.`)}
- <div class="two-col">
+ ${isOwner?renameButton('workspace','', 'Rename workspace'):''}<div class="two-col">
    <div class="card panel">
      <div class="panel-heading">Workspace members <span class="meta-tag">${m.length} of ${maxSeats} seats</span></div>
      ${m
@@ -2443,8 +2626,10 @@ document.addEventListener('click', async e => {
       return;
     }
     if (el.hasAttribute('data-delete-file')) {
-      if (!confirm('Permanently delete this uploaded file?')) return;
+      const file=state.data.files.find(f=>f.id===Number(el.dataset.deleteFile));
+      if (!file||!confirm('Permanently delete “'+file.original_name+'” from this workspace?')) return;
       await api('/files/' + el.dataset.deleteFile, { method: 'DELETE' });
+      el.closest('dialog')?.close();
       toast('File deleted');
       await reload();
       return;
@@ -2578,6 +2763,7 @@ document.addEventListener('input', e => {
     e.target.closest('.explorer')?.classList.toggle('explorer-filtered',Boolean(state.libSearch||library.flags.size||library.tag||state.libStatusFilter!=='All'));
     const shown = filteredFiles();
     $('lib-files-target').innerHTML = groupedLibrary(shown);
+    $('visual-panel').innerHTML=visualPanel(shown);
     const select=$('lib-select-all');select.disabled=!shown.length;select.checked=shown.length>0&&shown.every(f=>state.selectedFiles.includes(f.id));
     $('lib-active').innerHTML=libActive();libSuggestions();
     $('lib-count').textContent = '(' + shown.length + ' of ' + state.data.files.length + ')';
@@ -3017,10 +3203,11 @@ function schedule(rows){
 }
 function detailPanel(t){
   const deps=state.data.dependencies||[], comments=(state.data.comments||[]).filter(c=>c.task_id===t.id), runs=(state.data.runs||[]).filter(r=>r.task_id===t.id);
+  const remove=(kind,id)=>libWritable()?'<button type="button" class="tiny-btn danger" data-detail="delete-'+kind+'" data-item="'+id+'">Delete '+kind+'</button>':'';
   const text=(label,key)=>'<label>'+label+'<input class="field" data-run-field="'+key+'"></label>';
   return '<section class="rf-detail"><div data-peer-view="'+esc('Editing '+t.title)+'"></div><h3>Dependencies</h3>'+deps.filter(d=>d.successor===t.id).map(d=>'Blocked by '+recordLink('task',d.predecessor)+' <button type="button" data-unlink="'+d.predecessor+'">Remove</button>').join(' ')+deps.filter(d=>d.predecessor===t.id).map(d=>' Blocks '+recordLink('task',d.successor)).join(' ')+
-    '<label>Preceding task<select class="field" id="predecessor">'+recordOptions(state.data.tasks.filter(x=>x.id!==t.id),'title')+'</select></label><button type="button" class="tiny-btn" data-detail="dependency">Link dependency</button><h3>Discussion</h3>'+comments.map(c=>'<p><b>'+esc(c.name)+'</b> '+esc(c.body)+'</p>').join('')+'<textarea aria-label="Comment" class="field" id="new-comment"></textarea><button type="button" class="tiny-btn" data-detail="comment">Post comment</button>'+
-    (['Analytical','Numerical'].includes(t.phase)?'<details><summary>Experiment runs ('+runs.length+')</summary><div class="task-table-wrap"><table class="task-table"><tr>'+['Run','Parameters','Mesh','Time step','Solver','Convergence','Output'].map(x=>'<th>'+x+'</th>').join('')+'</tr>'+runs.map((r,i)=>'<tr>'+['label','parameters','mesh','time_step','solver_status','convergence'].map(k=>'<td class="'+(i&&runs[i-1][k]!==r[k]?'rf-diff':'')+'">'+esc(r[k])+'</td>').join('')+'<td>'+recordLink('file',r.output_id)+'</td></tr>').join('')+'</table></div><div class="form-grid">'+[['Run name','label'],['Parameters','parameters'],['Mesh','mesh'],['Time step','timeStep'],['Solver status','status'],['Convergence','convergence']].map(a=>text(...a)).join('')+'<label>Output<select id="run-output">'+recordOptions(state.data.files,'original_name')+'</select></label></div><button type="button" class="tiny-btn" data-detail="run">Log run</button></details>':'')+
+    '<label>Preceding task<select class="field" id="predecessor">'+recordOptions(state.data.tasks.filter(x=>x.id!==t.id),'title')+'</select></label><button type="button" class="tiny-btn" data-detail="dependency">Link dependency</button><h3>Discussion</h3>'+comments.map(c=>'<p><b>'+esc(c.name)+'</b> '+esc(c.body)+' '+remove('comment',c.id)+'</p>').join('')+'<textarea aria-label="Comment" class="field" id="new-comment"></textarea><button type="button" class="tiny-btn" data-detail="comment">Post comment</button>'+
+    (['Analytical','Numerical'].includes(t.phase)?'<details><summary>Experiment runs ('+runs.length+')</summary><div class="task-table-wrap"><table class="task-table"><tr>'+['Run','Parameters','Mesh','Time step','Solver','Convergence','Output'].map(x=>'<th>'+x+'</th>').join('')+'</tr>'+runs.map((r,i)=>'<tr>'+['label','parameters','mesh','time_step','solver_status','convergence'].map(k=>'<td class="'+(i&&runs[i-1][k]!==r[k]?'rf-diff':'')+'">'+esc(r[k])+'</td>').join('')+'<td>'+recordLink('file',r.output_id)+' '+remove('run',r.id)+'</td></tr>').join('')+'</table></div><div class="form-grid">'+[['Run name','label'],['Parameters','parameters'],['Mesh','mesh'],['Time step','timeStep'],['Solver status','status'],['Convergence','convergence']].map(a=>text(...a)).join('')+'<label>Output<select id="run-output">'+recordOptions(state.data.files,'original_name')+'</select></label></div><button type="button" class="tiny-btn" data-detail="run">Log run</button></details>':'')+
     '<h3>Ask the research agent</h3>'+['Propose subtasks','Summarize discussion','Draft a literature review paragraph','Detect conflicting findings'].map(a=>'<button type="button" class="tiny-btn" data-task-ai="'+esc(a)+'">'+esc(a)+'</button>').join(' ')+'</section>';
 }
 async function batch(items,history='normal'){
@@ -3147,6 +3334,7 @@ document.addEventListener('click',async e=>{
     if(d.dates){const t=taskById(d.dates),start=prompt('Start date (YYYY-MM-DD)',t.start_date||t.due_date||today());if(!start)return;const end=prompt('Due date (YYYY-MM-DD)',t.due_date||start);if(end)await batch([changeItem(t,{startDate:start,dueDate:end})]);}
     if(d.detail||d.unlink){
       const id=Number($('task-form').elements.id.value),kind=d.detail||'unlink',body={kind};
+      if(kind==='delete-comment'||kind==='delete-run'){if(!confirm('Delete this '+kind.slice(7)+'?'))return;body.id=Number(d.item);}
       if(kind==='dependency'||kind==='unlink')body.predecessor=Number(d.unlink||$('predecessor').value);
       if(kind==='comment')body.body=$('new-comment').value;
       if(kind==='run'){document.querySelectorAll('[data-run-field]').forEach(f=>body[f.dataset.runField]=f.value);body.outputId=Number($('run-output').value)||null;}
@@ -3194,7 +3382,7 @@ function previewDialog(){
   dlg=document.createElement('dialog');dlg.id='source-reader';dlg.className='dialog';dlg.setAttribute('aria-label','Source reader');
   dlg.style.cssText='width:min(960px,96vw);max-width:96vw;max-height:92dvh;overflow:auto';document.body.append(dlg);return dlg;
 }
-function imageSource(file){return /\.(png|jpe?g)$/i.test(file.original_name);}
+function imageSource(file){return /\.(png|jpe?g|gif|webp)$/i.test(file.original_name);}
 async function readSource(id){
   const file=state.data.files.find(f=>f.id===id);if(!file)return;
   const dlg=previewDialog();dlg.dataset.id=id;dlg.innerHTML='<div class="dialog-inner"><div class="dialog-top"><h2>'+esc(file.original_name)+'</h2><form method="dialog"><button class="tiny-btn">Close</button></form></div><section id="reader-body" aria-live="polite">Opening source…</section></div>';
@@ -3676,8 +3864,9 @@ function labStart(a){
   const opts=(list,first)=>labOptions([['',first],...list.map(f=>[f.id,f.original_name])],'');
   let panel=labEntry.has(a)?btn('work','Return to current analysis'):'';
   if(path==='open')panel+='<section class="card panel"><h2>Open dataset</h2><div class="lab-fields"><label>From the research library<select class="field" id="lab-source">'+opts(state.data.files.filter(projectMaterials).filter(labSource),'Choose a dataset…')+'</select></label><label>Upload CSV, TSV or Excel<input type="file" id="lab-upload" accept=".csv,.tsv,.xlsx,.txt"></label></div><details><summary>Paste data</summary><textarea class="field" id="lab-csv" rows="6" aria-label="Delimited dataset">'+esc(a.pending||'')+'</textarea><button class="button solid" data-lab-action="apply">Use pasted data</button></details></section>';
-  if(labHasLocal.has(a))panel+=btn('work','Continue device draft');
+  if(labHasLocal.has(a))panel+=btn('work','Continue device draft')+'<button class="tiny-btn danger" data-lab-action="delete-draft">Delete device draft</button>';
   if(path==='resume')panel+='<section class="card panel"><h2>Resume analysis</h2><label>Saved analyses<select class="field" id="lab-saved">'+labOptions([['','Choose a saved version…'],...labVersionOptions()],'')+'</select></label></section>';
+  if(path==='resume'&&libWritable()&&labVersionOptions().length)panel+='<details><summary>Manage saved versions</summary>'+labVersionOptions().map(([id,label])=>'<p>'+esc(label)+' <button class="tiny-btn danger" data-delete-file="'+id+'">Delete version</button></p>').join('')+'</details>';
   if(path==='examples')panel+='<section class="card panel"><h2>Choose an example</h2><div class="rf-tools">'+btn('numeric','Numerical research')+'<button class="button secondary" data-lab-action="human">Humanities research</button></div></section>';
   return pageHeading('RESEARCH METHODS','Data analysis','Choose a dataset or continue an existing analysis.')+'<div id="analysis-lab"><section class="card panel"><div class="rf-tools">'+btn('open','Open dataset')+btn('resume','Resume analysis')+btn('examples','Try an example')+'</div></section>'+panel+'</div>';
 }
@@ -3707,7 +3896,7 @@ function analysisPage(){
   const uniqueGroups=+a.group>=0?[...new Set(d.rows.map(r=>r[a.group]).filter(Boolean))]:[];
   return pageHeading('RESEARCH METHODS','Data analysis','Prepare a dataset, compare evidence, and save reproducible figures.')+
     '<div id="analysis-lab" class="lab-editor" data-pane="'+(labPanes.get(a)||'Figure')+'"><nav aria-label="Analysis panels" class="lab-tabs">'+['Data','Figure','Results'].map(v=>'<button class="tiny-btn" data-pane-choice="'+v+'">'+v+'</button>').join('')+'</nav><section class="card panel lab-data"><div class="lab-head"><h2>Analysis workspace</h2><span>'+esc(a.source)+' · '+d.rows.length+' rows</span></div><div class="lab-fields">'+input('name','Analysis name')+'<span id="lab-save-status" role="status">'+esc(labStatus.get(a)||'Unsaved changes')+'</span>'+input('versionNote','Version note (optional)')+
-    '</div><div class="rf-tools"><button class="tiny-btn" data-start="open">Change dataset</button><button class="tiny-btn" data-start="resume">Open saved version</button>'+(write?button('save','Save version'):'')+button('duplicate','Duplicate analysis')+
+    '</div><div class="rf-tools"><button class="tiny-btn" data-start="open">Change dataset</button><button class="tiny-btn" data-start="resume">Open saved version</button>'+(write?button('save','Save version'):'')+button('duplicate','Duplicate analysis')+button('delete-draft','Delete device draft')+
     (a.sourceId?'<button class="tiny-btn" data-preview="'+Number(a.sourceId)+'">View source record</button>':'')+'</div>'+sheetEditor(a)+
     (labWorkbook?.owner===a?'<div class="lab-fields"><label>Excel sheet<select id="lab-sheet" class="field">'+labOptions(labWorkbook.sheets.map((s,i)=>[i,s.name]),labWorkbook.index)+'</select></label><label>Header row<input class="field" id="lab-header" type="number" min="1" value="'+labWorkbook.header+'"></label>'+button('sheet','Use sheet and header')+'</div>':'')+
     '</section><details class="card panel lab-quality"><summary>Data preview and quality checks</summary><div id="lab-quality"></div></details>'+
@@ -4214,6 +4403,10 @@ document.addEventListener('click',async e=>{
     if(act==='sheet'){const w=labWorkbook,index=+$('lab-sheet').value,header=+$('lab-header').value;
       const text=await w.read(index,header);if(analysisDraft()!==a)return;w.index=index;w.header=header;labLoadData(text,w.name+' · '+w.sheets[index].name+' · row '+header,w.id);return;}
     if(act==='human'){labLoadData('Text,Theme,Words\nText A,Education,2000\nText A,Education,2000\nText A,Labour,2000\nText B,Education,4000\nText B,Labour,4000\nText B,Labour,4000','Example · coded passages');Object.assign(a,{mode:labModes[5],category:1,group:0,word:2,title:'Themes across two texts'});render();return;}
+    if(act==='delete-draft'){
+      if(!confirm('Discard this device draft? Workspace versions and source files will be kept.'))return;
+      clearTimeout(labTimers.get(a));localStorage.removeItem(labLocalKey());labDrafts.delete(labScopeKey());labWorkbook=null;render();return;
+    }
     if(act==='duplicate'){a.name+=' (copy)';labDirty(a);render();toast('Copy ready. Save version to keep it.');return;}
     if(act==='save'){const key=labLocalKey(),before=JSON.stringify(a);await labSave(a);if(before===JSON.stringify(a))labPersist(a,'Version saved to workspace',key);await reload();toast('Analysis version saved in the workspace.');return;}
     const model=labCompute(a,analysisRows(a.csv));
