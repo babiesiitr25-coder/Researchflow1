@@ -209,6 +209,7 @@ async function initialize() {
   await q(`CREATE TABLE IF NOT EXISTS library_projects (
     workspace_id integer NOT NULL REFERENCES workspaces ON DELETE CASCADE,
     name varchar(80) NOT NULL, PRIMARY KEY(workspace_id,name));
+    CREATE TABLE IF NOT EXISTS removed_collection_suggestions (workspace_id integer REFERENCES workspaces ON DELETE CASCADE,name text NOT NULL,PRIMARY KEY(workspace_id,name));
     CREATE TABLE IF NOT EXISTS library_collections (
     workspace_id integer NOT NULL REFERENCES workspaces ON DELETE CASCADE,
     name varchar(80) NOT NULL, project varchar(80),
@@ -219,6 +220,10 @@ async function initialize() {
   await q(`CREATE TABLE IF NOT EXISTS tasks(id SERIAL PRIMARY KEY,workspace_id INTEGER REFERENCES workspaces(id) ON DELETE CASCADE,title TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',phase TEXT NOT NULL DEFAULT 'Other',status TEXT NOT NULL DEFAULT 'To do',priority TEXT NOT NULL DEFAULT 'Medium',assignee_id INTEGER REFERENCES users(id) ON DELETE SET NULL,due_date DATE,created_by INTEGER REFERENCES users(id),updated_at TIMESTAMPTZ DEFAULT NOW(),created_at TIMESTAMPTZ DEFAULT NOW())`);
   await q(`CREATE TABLE IF NOT EXISTS notes(id SERIAL PRIMARY KEY,workspace_id INTEGER REFERENCES workspaces(id) ON DELETE CASCADE,body TEXT NOT NULL,author_id INTEGER REFERENCES users(id),created_at TIMESTAMPTZ DEFAULT NOW())`);
   await q(`CREATE TABLE IF NOT EXISTS research_files(id SERIAL PRIMARY KEY,workspace_id INTEGER REFERENCES workspaces(id) ON DELETE CASCADE,original_name TEXT NOT NULL,mime_type TEXT NOT NULL,bytes INTEGER NOT NULL,content BYTEA NOT NULL,uploaded_by INTEGER REFERENCES users(id),created_at TIMESTAMPTZ DEFAULT NOW())`);
+  await q(`CREATE TABLE IF NOT EXISTS research_folders(id serial PRIMARY KEY,workspace_id integer NOT NULL REFERENCES workspaces ON DELETE CASCADE,project text NOT NULL,collection text NOT NULL,parent integer REFERENCES research_folders ON DELETE CASCADE,name text NOT NULL);
+    CREATE UNIQUE INDEX IF NOT EXISTS folder_names ON research_folders(workspace_id,project,collection,coalesce(parent,0),lower(name));
+    CREATE TABLE IF NOT EXISTS folder_items(folder_id integer NOT NULL REFERENCES research_folders ON DELETE CASCADE,task_id integer REFERENCES tasks ON DELETE CASCADE,note_id integer REFERENCES notes ON DELETE CASCADE,file_id integer REFERENCES research_files ON DELETE CASCADE,CHECK(num_nonnulls(task_id,note_id,file_id)=1),UNIQUE(folder_id,task_id),UNIQUE(folder_id,note_id),UNIQUE(folder_id,file_id))`);
+  await q(`CREATE TABLE IF NOT EXISTS file_comments(id serial PRIMARY KEY,file_id int NOT NULL REFERENCES research_files ON DELETE CASCADE,author_id int REFERENCES users,body text NOT NULL,x real,y real); CREATE INDEX IF NOT EXISTS file_comments_file ON file_comments(file_id,id)`);
   await q(`ALTER TABLE library_projects ADD COLUMN IF NOT EXISTS labels jsonb NOT NULL DEFAULT '{}', ADD COLUMN IF NOT EXISTS objective text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS tools text[] NOT NULL DEFAULT ARRAY['Data analysis'],
     ADD COLUMN IF NOT EXISTS collections text[] NOT NULL DEFAULT '{}';
@@ -820,6 +825,10 @@ function workspaceRoutes({ app, required, transaction, pool, activity, checkReco
       await c.query('INSERT INTO task_dependencies VALUES($1,$2) ON CONFLICT DO NOTHING',[b.predecessor,task]);
     }else if(b.kind==='unlink'){
       await c.query('DELETE FROM task_dependencies WHERE predecessor=$1 AND successor=$2',[b.predecessor,task]);
+    }else if(b.kind==='delete-comment'||b.kind==='delete-run'){
+      const table=b.kind==='delete-comment'?'task_comments':'experiment_runs';
+      if(!Number.isSafeInteger(b.id)||!task)throw invalid('Choose a saved item');
+      await c.query('DELETE FROM '+table+' WHERE task_id=$1 AND id=$2',[task,b.id]);
     }else if(b.kind==='comment'){
       const body=String(b.body||'').trim();
       if(!body||body.length>5000) throw invalid('Enter a comment of up to 5000 characters');
@@ -856,6 +865,160 @@ app.post('/api/library/organization', required, async (req,res,next)=>{
     });
     res.json({ok:true});
   }catch(e){next(e);}
+});
+
+app.post('/api/folders',required,async(req,res,next)=>{
+  const {action,id,parent=null,name,project='',collection='',kind,record}=req.body,ws=req.workspaceId;
+  const invalid=msg=>Object.assign(Error(msg),{status:400});
+  try{
+    await transaction(async c=>{
+      if(project)await checkLibraryProject(c,ws,project);
+      const lookup=async key=>{
+        if(!Number.isSafeInteger(key))throw invalid('Select a folder');
+        const r=await c.query('SELECT id FROM research_folders WHERE workspace_id=$1 AND project=$2 AND collection=$3 AND id=$4 FOR UPDATE',[ws,project,collection,key]);
+        if(!r.rowCount)throw invalid('Folder no longer exists in this location');
+      };
+      if(['create','rename'].includes(action)&&(typeof name!=='string'||!name.trim()||name.length>100))throw invalid('Enter a folder name of 1–100 characters');
+      if(action==='create'){
+        if(parent!==null)await lookup(parent);
+        await c.query('INSERT INTO research_folders(workspace_id,project,collection,parent,name) VALUES($1,$2,$3,$4,$5)',[ws,project,collection,parent,name.trim()]);
+      }else{
+        await lookup(id);
+        if(action==='rename')await c.query('UPDATE research_folders SET name=$2 WHERE id=$1',[id,name.trim()]);
+        else if(action==='delete')await c.query('DELETE FROM research_folders WHERE id=$1',[id]);
+        else if(['add','remove'].includes(action)){
+          const table={task:'tasks',note:'notes',file:'research_files'}[kind];
+          if(!['task','note','file'].includes(kind)||!Number.isSafeInteger(record))throw invalid('Choose a workspace item');
+          await checkRecord(c,table,ws,record);
+          const column=kind+'_id';
+          if(action==='add')await c.query('INSERT INTO folder_items(folder_id,'+column+') VALUES($1,$2) ON CONFLICT DO NOTHING',[id,record]);
+          else await c.query('DELETE FROM folder_items WHERE folder_id=$1 AND '+column+'=$2',[id,record]);
+        }else throw invalid('Unknown folder operation');
+      }
+    });
+    res.json({ok:true});
+  }catch(e){if(e.code==='23505')return err(res,'A folder here already has that name',409);next(e);}
+});
+
+app.post('/api/rename',required,async(req,res,next)=>{
+  const {kind,id,oldName,project='',name}=req.body, ws=req.workspaceId;
+  if(typeof name!=='string'||!name.trim()||name!==name.trim()||name.length>(kind==='file'?240:80))return err(res,'Enter a valid name');
+  if(kind==='workspace'&&req.workspace.role!=='owner')return err(res,'Workspace owner access required',403);
+  try{
+    await transaction(async c=>{
+      await c.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
+      if(kind==='workspace'){
+        await c.query('UPDATE workspaces SET name=$2 WHERE id=$1',[ws,name]);
+      }else if(kind==='file'){
+        const suffix=n=>/\.analysis\.txt$/i.test(n)?'.analysis.txt':path.extname(n).toLowerCase();
+        if(typeof oldName!=='string'||suffix(name)!==suffix(oldName)||/[\/\\\x00-\x1f]/.test(name))throw Object.assign(Error('Keep the original extension and use a filename without slashes'),{status:400});
+        const result=await c.query('UPDATE research_files SET original_name=$4 WHERE workspace_id=$1 AND id=$2 AND original_name=$3',[ws,id,oldName,name]);
+        if(!result.rowCount)throw Object.assign(Error('File changed. Refresh and try again.'),{status:409});
+      }else if(kind==='project'){
+        await checkLibraryProject(c,ws,oldName);
+        await c.query('INSERT INTO library_projects(workspace_id,name,labels,objective,tools,collections) SELECT workspace_id,$3,labels,objective,tools,collections FROM library_projects WHERE workspace_id=$1 AND name=$2',[ws,oldName,name]);
+        for(const table of ['library_collections','tasks','notes','agent_proposals','research_folders'])
+          await c.query('UPDATE '+table+' SET project=$3 WHERE workspace_id=$1 AND project=$2',[ws,oldName,name]);
+        const files=await c.query("SELECT id,citation_meta FROM research_files WHERE workspace_id=$1 AND citation_meta->'library'->'projects' ? $2 FOR UPDATE",[ws,oldName]);
+        for(const f of files.rows){
+          const lib=f.citation_meta.library;
+          lib.projects=lib.projects.map(n=>n===oldName?name:n);
+          if(Object.hasOwn(lib.excludedCollections||{},oldName)){
+            lib.excludedCollections={...lib.excludedCollections,[name]:lib.excludedCollections[oldName]};
+            delete lib.excludedCollections[oldName];
+          }
+          await c.query('UPDATE research_files SET citation_meta=$2 WHERE id=$1',[f.id,f.citation_meta]);
+        }
+        await c.query('DELETE FROM library_projects WHERE workspace_id=$1 AND name=$2',[ws,oldName]);
+      }else if(kind==='collection'&&project){
+        await checkLibraryProject(c,ws,project);
+        await c.query('UPDATE library_projects SET labels=labels||jsonb_build_object($3::text,$4::text) WHERE workspace_id=$1 AND name=$2',[ws,project,oldName,name]);
+      }else if(kind==='collection'){
+        if(!oldName||typeof oldName!=='string')throw Object.assign(Error('Unknown collection'),{status:400});
+        await c.query('INSERT INTO library_collections(workspace_id,name) VALUES($1,$2)',[ws,name]);
+        await c.query('DELETE FROM library_collections WHERE workspace_id=$1 AND name=$2 AND project IS NULL',[ws,oldName]);
+        const files=await c.query("SELECT id,citation_meta FROM research_files WHERE workspace_id=$1 AND citation_meta->'library'->'collections' ? $2 FOR UPDATE",[ws,oldName]);
+        for(const f of files.rows){
+          const lib=f.citation_meta.library;
+          lib.collections=[...new Set(lib.collections.map(n=>n===oldName?name:n))];
+          for(const p of Object.keys(lib.excludedCollections||{}))
+            lib.excludedCollections[p]=lib.excludedCollections[p].map(n=>n===oldName?name:n);
+          await c.query('UPDATE research_files SET citation_meta=$2 WHERE id=$1',[f.id,f.citation_meta]);
+        }
+        await c.query('INSERT INTO removed_collection_suggestions VALUES($1,$2) ON CONFLICT DO NOTHING',[ws,oldName]);
+      }else throw Object.assign(Error('Unknown record type'),{status:400});
+      await activity(c,ws,req.session.userId,'Renamed '+kind+' to '+name);
+    });
+    res.json({ok:true});
+  }catch(e){if(e.code==='23505'||e.code==='40001')return err(res,'Name already in use or item changed. Refresh and retry.',409);next(e);}
+});
+
+app.get('/api/files/:id/comments',required,async(req,res,next)=>{
+  try{
+    const result=await q(`SELECT c.id,c.body,c.x,c.y,c.author_id,u.name FROM file_comments c
+      JOIN research_files f ON f.id=c.file_id LEFT JOIN users u ON u.id=c.author_id
+      WHERE f.workspace_id=$1 AND f.id=$2 ORDER BY c.id`,[req.workspaceId,req.params.id]);
+    res.json(result.rows);
+  }catch(e){next(e);}
+});
+app.post('/api/files/:id/comments',required,async(req,res,next)=>{
+  const {action='add',id,body,x=null,y=null,previous}=req.body;
+  if(!['add','edit','delete'].includes(action)||action!=='delete'&&(typeof body!=='string'||!body.trim()||body.length>4000)||
+    !((x===null&&y===null)||[x,y].every(n=>Number.isFinite(n)&&n>=0&&n<=100)))return err(res,'Invalid comment or marker');
+  try{
+    await transaction(async c=>{
+      const file=Number(req.params.id);await checkRecord(c,'research_files',req.workspaceId,file);
+      if(action==='add')await c.query('INSERT INTO file_comments(file_id,author_id,body,x,y) VALUES($1,$2,$3,$4,$5)',[file,req.session.userId,body.trim(),x,y]);
+      else{
+        const args=[file,id,req.session.userId,req.workspace.role==='owner',previous];
+        const where=' WHERE file_id=$1 AND id=$2 AND (author_id=$3 OR $4) AND body=$5';
+        const result=action==='delete'?await c.query('DELETE FROM file_comments'+where,args):await c.query('UPDATE file_comments SET body=$6'+where,[...args,body.trim()]);
+        if(!result.rowCount)throw Object.assign(Error('Comment changed or belongs to another member'),{status:409});
+      }
+      await activity(c,req.workspaceId,req.session.userId,'Updated file comments','file',file);
+    });
+    res.json({ok:true});
+  }catch(e){next(e);}
+});
+
+app.post('/api/library/delete-collection', required, async (req,res,next)=>{
+  const ws=req.workspaceId, {project,name,workspaceId}=req.body;
+  if(ws!==workspaceId)return err(res,'Workspace changed',409);
+  if(typeof project!=='string'||project.length>80||typeof name!=='string'||!name.trim()||name.length>160)return err(res,'Invalid collection');
+  try{
+    await transaction(async c=>{
+      await c.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
+      if(project)await checkLibraryProject(c,ws,project);
+      const params=[ws,project,name];
+      const folders=(await c.query('SELECT name,project FROM library_collections WHERE workspace_id=$1',[ws])).rows;
+      const folderProjects=new Map(folders.map(f=>[f.name,f.project]));
+      const files=await c.query(`SELECT id,citation_meta FROM research_files WHERE workspace_id=$1
+        AND citation_meta->'library'->'collections' ? $2 ORDER BY id FOR UPDATE`,[ws,name]);
+      for(const file of files.rows){
+        const lib=file.citation_meta.library;
+        const projects=lib.projects?.length?lib.projects:[...new Set(lib.collections.map(n=>folderProjects.get(n)).filter(Boolean))];
+        if(project&&!projects.includes(project))continue;
+        // Materialize inferred membership before removing the legacy folder.
+        lib.projects=projects;
+        if(project&&projects.length>1){
+          lib.excludedCollections={...lib.excludedCollections,[project]:[...new Set([...(lib.excludedCollections?.[project]||[]),name])]};
+        }else{
+          lib.collections=lib.collections.filter(n=>n!==name);
+        }
+        await c.query('UPDATE research_files SET citation_meta=$2 WHERE id=$1',[file.id,file.citation_meta]);
+      }
+      await c.query(`UPDATE library_projects SET collections=array_remove(collections,$3::text), labels=labels-$3::text
+        WHERE workspace_id=$1 AND ($2='' OR name=$2) AND ($3=ANY(collections) OR labels ? $3)`,params);
+      await c.query(`UPDATE tasks SET task_group='',updated_at=now() WHERE workspace_id=$1 AND ($2='' OR project=$2)
+        AND split_part(task_group,' / ',1)=$3`,params);
+      await c.query("UPDATE notes SET collection=NULL,revision=revision+1 WHERE workspace_id=$1 AND ($2='' OR project=$2) AND collection=$3",params);
+      await c.query("DELETE FROM research_folders WHERE workspace_id=$1 AND ($2='' OR project=$2) AND collection=$3",params);
+      await c.query("DELETE FROM library_collections WHERE workspace_id=$1 AND ($2='' OR project=$2) AND name=$3",params);
+      await c.query('INSERT INTO removed_collection_suggestions VALUES($1,$2) ON CONFLICT DO NOTHING',[ws,name]);
+      await activity(c,ws,req.session.userId,'Deleted collection '+name+(project?' from '+project:' across the workspace'));
+    });
+    res.json({ok:true});
+  }catch(e){if(e.code==='40001')return err(res,'Collection changed. Try again.',409);next(e);}
 });
 
 app.post('/api/project-settings', required, async (req,res,next)=>{
@@ -943,10 +1106,12 @@ app.post('/api/library/manage', required, async (req,res,next)=>{
       }
       if(mode==='project'){
         await c.query('UPDATE library_collections SET project=NULL WHERE workspace_id=$1 AND project=$2',[ws,project]);
+        await c.query('DELETE FROM research_folders WHERE workspace_id=$1 AND project=$2',[ws,project]);
         await c.query('DELETE FROM library_projects WHERE workspace_id=$1 AND name=$2',[ws,project]);
       }
       if(mode==='reset'){
         await c.query('DELETE FROM library_collections WHERE workspace_id=$1',[ws]);
+        await c.query('DELETE FROM research_folders WHERE workspace_id=$1',[ws]);
         await c.query('DELETE FROM library_projects WHERE workspace_id=$1',[ws]);
       }
       await activity(c,ws,req.session.userId,mode==='reset'?'Reset research library':mode==='project'?'Deleted library project '+project:'Deleted '+files.length+' selected files',mode==='reset'?'library_reset':'library');
@@ -1009,6 +1174,9 @@ app.get('/api/dashboard', required, async (req, res, next) => {
     ]);
     res.json({
       velocity:(await q("SELECT phase,count(DISTINCT task_id)::int completed FROM task_status_events WHERE workspace_id=$1 AND status='Done' AND created_at>=now()-interval '7 days' GROUP BY phase",[wsId])).rows,
+      folders:(await q('SELECT id,project,collection,parent,name FROM research_folders WHERE workspace_id=$1 ORDER BY lower(name),id',[wsId])).rows,
+      folderItems:(await q('SELECT i.* FROM folder_items i JOIN research_folders f ON f.id=i.folder_id WHERE f.workspace_id=$1',[wsId])).rows,
+      removedCollectionSuggestions:(await q('SELECT name FROM removed_collection_suggestions WHERE workspace_id=$1',[wsId])).rows.map(r=>r.name),
       libraryReset:(await q("SELECT EXISTS(SELECT 1 FROM activities WHERE workspace_id=$1 AND record_kind='library_reset') AS done",[wsId])).rows[0].done,
       projectDetails:projects.rows,libraryProjects:projects.rows.map(p=>p.name),libraryCollections:collections.rows,
       dependencies:deps.rows,comments:comments.rows,runs:runs.rows,limits:limits.rows,
@@ -1285,7 +1453,10 @@ app.get('/api/files/:id/preview',required,async(req,res,next)=>{
     const {rows}=await q('SELECT original_name,content FROM research_files WHERE workspace_id=$1 AND id=$2',[req.workspaceId,req.params.id]);
     const f=rows[0];if(!f)return err(res,'File not found',404);
     res.set('Cache-Control','private, no-store');
-    if(/\.(png|jpe?g)$/i.test(f.original_name)){
+    if(/\.(png|jpe?g|gif|webp)$/i.test(f.original_name)){
+      const header=f.content.subarray(0,12).toString('ascii');
+      if(/^GIF8[79]a/.test(header))return res.type('image/gif').send(f.content);
+      if(header.startsWith('RIFF')&&header.endsWith('WEBP'))return res.type('image/webp').send(f.content);
       const png=f.content.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'));
       const jpeg=f.content.subarray(0,3).equals(Buffer.from('ffd8ff','hex'));
       if(!png&&!jpeg)return err(res,'Image format could not be read',422);
@@ -1315,7 +1486,7 @@ app.post('/api/files', required, uploads.single('file'), async (req, res, next) 
     if (!req.file) return err(res, 'Choose a file');
     const wsId = req.workspaceId;
     const original = path.basename(req.file.originalname).slice(0, 240);
-    const allowed = /\.(pdf|docx|xlsx|csv|txt|md|json|inp|dat|log|sta|msg|odb|py|png|jpg|jpeg|zip|tsv|mp3|wav|m4a|ogg|mp4|webm)$/i;
+    const allowed = /\.(pdf|docx|xlsx|csv|txt|md|json|inp|dat|log|sta|msg|odb|py|png|jpg|jpeg|gif|webp|zip|tsv|mp3|wav|m4a|ogg|mp4|webm)$/i;
     if (!allowed.test(original)) return err(res, 'This file type is not supported');
     const phase = phases.includes(req.body?.project_phase) ? req.body.project_phase : 'Other';
 
@@ -1419,7 +1590,11 @@ app.patch('/api/files/:id/metadata', required, async (req, res, next) => {
           if (change[key] === undefined) continue;
           if (typeof change[key] !== 'string' || !change[key].trim() || change[key].length > 80)
             throw new Error('Invalid collection name');
-          if (key === 'add') names.add(change[key].trim());
+          if (key === 'add') {
+            names.add(change[key].trim());
+            if(change.project && library.excludedCollections?.[change.project])
+              library.excludedCollections[change.project]=library.excludedCollections[change.project].filter(n=>n!==change[key].trim());
+          }
           else names.delete(change[key].trim());
         }
         library.collections = [...names];
