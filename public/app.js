@@ -72,9 +72,10 @@ const toast = (message, error = false) => {
 
 async function api(path, { method = 'GET', body, form = false } = {}) {
   if(method==='POST'&&projectSpace.project){
-    if(path==='/notes'||path==='/agent/apply'||path==='/agent/interpret')body={...body,...projectSpace};
+    if(path==='/notes'||path==='/agent/apply'||path==='/agent/interpret')body={...body,...projectSpace,...(path==='/notes'&&explorer.folder?{folderId:explorer.folder}:{})};
     if(path==='/agent/interpret')Object.assign(body,{materialIds:state.data.files.filter(projectMaterials).map(f=>f.id),noteIds:state.data.notes.filter(projectNote).map(n=>n.id)});
     if(path==='/files'&&form&&!body.has('taskId')){
+      if(explorer.folder)body.set('folderId',String(explorer.folder));
       body.set('project',projectSpace.project);body.set('collection',projectSpace.collection);
     }
   }
@@ -222,6 +223,246 @@ function showApp() {
   if (navigationScope === personalKey('navigation')) render();
 }
 
+const explorer={folder:null,selection:new Set(),expanded:new Set(),clipboard:null,drag:null,busy:false,scope:''};
+const itemKey=(kind,id)=>kind+':'+id;
+const decodeItem=key=>{const [kind,id]=key.split(':');return {kind,id:Number(id)};};
+const explorerScope=()=>JSON.stringify([state.workspace.id,projectSpace.project]);
+const projectFolders=()=>state.data.folders.filter(f=>f.project===projectSpace.project);
+const itemRow=({kind,id})=>({file:state.data.files,note:state.data.notes,folder:projectFolders()})[kind].find(r=>r.id===id);
+const itemTitle=(kind,r)=>kind==='file'?r.original_name:kind==='note'?notebookMetaTitle(r):r.name;
+const destAttrs=(c,id)=>`data-dest="${esc(c)}" data-fid="${id||''}"`;
+const destination=el=>({collection:el.dataset.dest,folderId:Number(el.dataset.fid)||null});
+const currentDest=()=>({collection:projectSpace.collection,folderId:explorer.folder});
+const opButton=(action,label)=>`<button class="tiny-btn" type="button" data-op="${action}">${label}</button>`;
+function folderPath(id){
+  const result=[],seen=new Set(),folders=projectFolders();
+  for(let f=folders.find(r=>r.id===id);f&&!seen.has(f.id);f=folders.find(r=>r.id===f.parent)){result.unshift(f);seen.add(f.id);}
+  return result;
+}
+function navigateFolder(c,id){
+  chooseSpace(projectSpace.project,c);explorer.folder=id;
+  explorer.selection.clear();explorer.expanded.add('c:'+c);
+  for(const f of folderPath(id))explorer.expanded.add('f:'+f.id);
+  render();
+}
+function explorerTree(){
+  const folders=projectFolders();
+  function branch(c,id,name){
+    const key=id?'f:'+id:'c:'+c,children=folders.filter(f=>f.collection===c&&f.parent===id);
+    const open=explorer.expanded.has(key),active=c===projectSpace.collection&&id===explorer.folder;
+    return `<li><div class="rf-node ${active?'selected':''}" ${destAttrs(c,id)} ${id?'data-item="folder:'+id+'" draggable="'+libWritable()+'"':''}>
+      ${children.length?`<button class="rf-toggle" data-branch="${esc(key)}" aria-label="${open?'Collapse':'Expand'} ${esc(name)}" aria-expanded="${open}">${open?'▾':'▸'}</button>`:'<span class="rf-spacer"></span>'}
+      <button class="rf-open" data-open-node>${esc(name)}</button></div>${open&&children.length?'<ul>'+children.map(f=>branch(c,f.id,f.name)).join('')+'</ul>':''}</li>`;
+  }
+  return '<aside class="rf-tree" aria-label="Collections and folders"><h2>Collections</h2><ul>'+branch('',null,'Project root')+projectCollections(projectSpace.project).map(c=>branch(c,null,collectionLabel(c))).join('')+'</ul>'+(libWritable()?spaceButton('collection','Add collection'):'')+'</aside>';
+}
+function explorerRows(){
+  const {collection}=projectSpace,folder=explorer.folder,folders=projectFolders();
+  const byId=new Map(folders.map(f=>[f.id,f])),index=new Map();
+  for(const link of state.data.folderItems){
+    if(!byId.has(link.folder_id))continue;
+    const key=link.file_id?itemKey('file',link.file_id):itemKey('note',link.note_id);
+    if(!index.has(key))index.set(key,[]);
+    index.get(key).push(link);
+  }
+  const linked=(kind,id)=>index.get(itemKey(kind,id))||[];
+  const matches=(kind,r,filter)=>{
+    const links=linked(kind,r.id);
+    if(folder)return links.some(l=>l.folder_id===folder);
+    if(!collection)return filter(r)||links.length;
+    return filter(r)&&!links.some(l=>byId.get(l.folder_id)?.collection===collection);
+  };
+  const items=folders.filter(f=>f.parent===folder&&(!collection||f.collection===collection)).map(r=>['folder',r]);
+  const [kind,rows,filter]=state.page==='files'?['file',state.data.files,projectMaterials]:['note',state.data.notes,projectNote];
+  items.push(...rows.filter(r=>matches(kind,r,filter)).map(r=>[kind,r]));
+  const visible=new Set(items.map(([k,r])=>itemKey(k,r.id)));
+  explorer.selection=new Set([...explorer.selection].filter(key=>visible.has(key)));
+  return items.map(([k,r])=>{
+    const key=itemKey(k,r.id),name=itemTitle(k,r),date=r.modified_at||r.created_at;
+    const title=k==='folder'?`<button data-open-node class="rf-title">${esc(name)}</button>`:recordLink(k,r.id);
+    return `<div class="rf-row" data-item="${key}" draggable="${libWritable()}" ${k==='folder'?destAttrs(r.collection,r.id):''}>
+      <input type="checkbox" data-select="${key}" aria-label="Select ${esc(name)}" ${explorer.selection.has(key)?'checked':''}>
+      ${title}<span class="rf-type">${k==='file'?(esc(r.original_name.split('.').pop().toUpperCase())):k==='folder'?'Folder':'Note'}</span>
+      <time>${date?esc(new Date(date).toLocaleDateString()):'—'}</time><button class="tiny-btn" data-item-menu aria-label="Actions for ${esc(name)}">•••</button></div>`;
+  }).join('')||'<p class="rf-empty">This location is empty.</p>';
+}
+function explorerPage(){
+  const scope=explorerScope();
+  if(explorer.scope!==scope){explorer.scope=scope;explorer.selection.clear();explorer.expanded.clear();}
+  if(explorer.folder&&!projectFolders().some(f=>f.id===explorer.folder&&f.collection===projectSpace.collection))explorer.folder=null;
+  const notes=state.page==='notes',c=projectSpace.collection;
+  if(notes)initializeNotebook();
+  const pathButton=(label,c,id)=>`<button class="text-link" data-open-node ${destAttrs(c,id)}>${esc(label)}</button>`;
+  const path=[pathButton('Project root','',null),...(c?[pathButton(collectionLabel(c),c,null)]:[]),...folderPath(explorer.folder).map(f=>pathButton(f.name,c,f.id))].join(' / ');
+  const tools=libWritable()?opButton('new','New folder')+(notes?'<button id="nb-toggle" class="tiny-btn">'+(notebookView.open?'Close editor':'New note')+'</button><button id="nb-new-report" class="tiny-btn">New lab report</button>':'<button class="tiny-btn" id="browse-files">Upload files</button><input hidden multiple type="file" id="file-input">'+libButton('add-project-files','','Add from library')):'';
+  return `<div class="rf-explorer">${explorerTree()}<section class="rf-pane"><div class="rf-toolbar"><nav aria-label="Folder path">${path}</nav>${tools}${c&&libWritable()?'<details class="rf-menu"><summary aria-label="Collection actions">•••</summary><div>'+collectionDeleteButton(c)+'</div></details>':''}</div>
+    ${notes&&notebookView.open?noteComposer(draftPage):''}<div id="upload-feedback"></div><div class="rf-list">${explorerRows()}</div>
+    ${explorer.folder?state.data.folderItems.filter(l=>l.folder_id===explorer.folder&&l.task_id).map(l=>recordLink('task',l.task_id)).join(' '):''}
+    </section></div><div class="rf-bulk" aria-label="Selected item actions" ${explorer.selection.size?'':'hidden'}><strong>${explorer.selection.size} selected</strong>${libWritable()?opButton('move','Move to…')+opButton('copy','Copy to…'):''}${opButton('download','Download')}${libWritable()?opButton('delete','Delete'):''}${opButton('clear','Clear')}</div>`;
+}
+function showExplorerNote(note){
+  if(!note)return;
+  initializeNotebook();notebookView.expanded.add(note.id);
+  const dlg=libDialog(notebookMetaTitle(note),noteCard(note));decorateNotes();
+  dlg.querySelectorAll('[data-nb-expand]').forEach(b=>b.replaceWith(b.textContent));
+  dlg.querySelector('[data-edit-note]')?.addEventListener('click',()=>dlg.close());
+}
+function validDestination(items,dest){
+  const ancestors=folderPath(dest.folderId);
+  return !items.some(i=>i.kind==='folder'&&ancestors.some(f=>f.id===i.id));
+}
+function picker(action,items){
+  const dlg=$('item-picker'),form=dlg.querySelector('form'),select=form.elements.location;
+  const destinations=[];
+  for(const collection of ['',...projectCollections(projectSpace.project)]){
+    destinations.push({collection,folderId:null});
+    for(const f of projectFolders().filter(f=>f.collection===collection))destinations.push({collection,folderId:f.id});
+  }
+  select.replaceChildren(...destinations.filter(d=>validDestination(items,d)).map(d=>new Option([collectionLabel(d.collection)||'Project root',...folderPath(d.folderId).map(f=>f.name)].join(' / '),JSON.stringify(d))));
+  $('picker-title').textContent=action==='copy'?'Copy to…':'Move to…';
+  const scope=explorerScope();
+  form.onsubmit=e=>{e.preventDefault();dlg.close();if(scope===explorerScope())runExplorer(()=>transferItems(action,items,JSON.parse(select.value)));};
+  form.querySelector('[data-picker-cancel]').onclick=()=>dlg.close();
+  dlg.showModal();
+}
+async function transferItems(action,items,dest){
+  const body={workspaceId:state.workspace.id,project:projectSpace.project,items,destination:dest};
+  const result=await api('/items/'+action,{method:action==='move'?'PATCH':'POST',body});
+  explorer.selection.clear();await reload();
+  toast((action==='move'?'Moved':'Copied')+' to '+(folderPath(dest.folderId).at(-1)?.name||collectionLabel(dest.collection)||body.project));
+  if(result.undo){
+    const btn=document.createElement('button');btn.className='tiny-btn';btn.textContent='Undo';
+    clearTimeout(toast.t);toast.t=setTimeout(()=>$('toast').classList.remove('show'),15000);
+    btn.onclick=()=>runExplorer(async()=>{await api('/items/undo',{method:'POST',body:{...body,token:result.undo}});await reload();toast('Move undone');});
+    $('toast').append(' ',btn);
+  }
+}
+async function runExplorer(fn){
+  if(explorer.busy)return;
+  explorer.busy=true;
+  try{await fn();}catch(e){toast(e.message,true);}finally{explorer.busy=false;}
+}
+async function downloadItems(items){
+  const zip=new JSZip();
+  async function add({kind,id},dir){
+    const row=itemRow({kind,id});if(!row)return;
+    let name=itemTitle(kind,row).replace(/[\\/\x00-\x1f]/g,'_').replace(/^\.+$/,'_')||kind;
+    if(kind==='note')name+='.md';
+    let out=dir+name,n=1;
+    while(zip.files[out]||zip.files[out+'/'])out=dir+(n++)+'-'+name;
+    if(kind==='folder'){
+      zip.folder(out);
+      for(const f of projectFolders().filter(f=>f.parent===id))await add({kind:'folder',id:f.id},out+'/');
+      for(const r of state.data.folderItems.filter(r=>r.folder_id===id)){
+        if(r.task_id)zip.file(out+'/task-'+r.task_id+'.json',JSON.stringify(taskById(r.task_id),null,2));
+        else await add({kind:r.file_id?'file':'note',id:r.file_id||r.note_id},out+'/');
+      }
+    }else if(kind==='file'){
+      const response=await fetch('/api/files/'+id+'/download');
+      if(!response.ok)throw Error('Download failed for '+name);
+      zip.file(out,await response.arrayBuffer());
+    }else zip.file(out,unpackNote(row.body).body);
+  }
+  for(const i of items)await add(i,'');
+  const url=URL.createObjectURL(await zip.generateAsync({type:'blob'}));
+  const a=document.createElement('a');a.href=url;a.download='ResearchFlow selection.zip';a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);
+}
+async function explorerAction(action,items){
+  if(action==='clear'){explorer.selection.clear();render();return;}
+  if(action==='download')return downloadItems(items);
+  if(!libWritable())return;
+  if(action==='new'){
+    const name=prompt('Folder name')?.trim();if(!name)return;
+    await api('/folders',{method:'POST',body:{action:'create',...projectSpace,parent:explorer.folder,name}});await reload();return;
+  }
+  if(!items.length)return;
+  if(['move','copy'].includes(action)){picker(action,items);return;}
+  const first=items[0],r=itemRow(first);
+  if(action==='duplicate'){
+    const link=state.data.folderItems.find(l=>l[first.kind+'_id']===r.id&&projectFolders().some(f=>f.id===l.folder_id));
+    const parent=projectFolders().find(f=>f.id===link?.folder_id);
+    const d=first.kind==='folder'?{collection:r.collection,folderId:r.parent}:
+      !projectSpace.collection&&!explorer.folder?{collection:parent?.collection||r.collection||(first.kind==='file'?projectFileCollections(r,projectSpace.project)[0]:'')||'',folderId:parent?.id||null}:currentDest();
+    return transferItems('copy',items,d);
+  }
+  if(action==='rename'){
+    if(first.kind==='file')return renameRecord('file',String(r.id));
+    const name=prompt('New name',itemTitle(first.kind,r))?.trim();if(!name)return;
+    if(first.kind==='folder')await api('/folders',{method:'POST',body:{action:'rename',id:r.id,project:r.project,collection:r.collection,name}});
+    else{
+      const m=unpackNote(r.body);
+      const body='<!-- ResearchFlow notebook '+JSON.stringify({...Object.fromEntries(Object.entries(m).filter(([k])=>k!=='body')),title:name}).replaceAll('<','\\u003c').replaceAll('>','\\u003e')+' -->\n'+m.body;
+      await api('/notes/'+r.id,{method:'PATCH',body:{revision:r.revision,body,taskId:r.task_id,sourceId:r.source_id}});
+    }
+    await reload();
+  }
+  if(action==='delete'&&confirm('Delete '+items.length+' selected item(s)? Selected files and notes are deleted from the workspace. Deleting a folder keeps its linked files, notes and tasks.')){
+    await api('/items/delete',{method:'POST',body:{project:projectSpace.project,workspaceId:state.workspace.id,items}});
+    explorer.selection.clear();await reload();toast('Selection deleted');
+  }
+}
+function contextMenu(row,x,y){
+  $('rf-context')?.remove();
+  const menu=document.createElement('div');menu.id='rf-context';menu.className='rf-context';menu.dataset.for=row.dataset.item;
+  menu.innerHTML=(libWritable()?opButton('move','Move to…')+opButton('copy','Copy to…')+opButton('duplicate','Duplicate')+opButton('rename','Rename')+opButton('delete','Delete'):'')+opButton('download','Download');
+  document.body.append(menu);
+  menu.style.left=Math.max(0,Math.min(x,innerWidth-menu.offsetWidth))+'px';
+  menu.style.top=Math.max(0,Math.min(y,innerHeight-menu.offsetHeight))+'px';
+  menu.querySelector('button').focus();
+}
+const selectionItems=()=>Array.from(explorer.selection,decodeItem);
+document.addEventListener('change',e=>{
+  if(!e.target.matches('[data-select]'))return;
+  const key=e.target.dataset.select;
+  if(e.target.checked)explorer.selection.add(key);else explorer.selection.delete(key);
+  const bar=document.querySelector('.rf-bulk');bar.hidden=!explorer.selection.size;bar.querySelector('strong').textContent=explorer.selection.size+' selected';
+});
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button'),menu=$('rf-context');
+  if(menu&&!menu.contains(e.target))menu.remove();
+  for(const d of document.querySelectorAll('.rf-menu[open]'))if(!d.contains(e.target)||b)d.open=false;
+  if(!b)return;
+  if(b.hasAttribute('data-open-node')){const d=destination(b.closest('[data-dest]'));navigateFolder(d.collection,d.folderId);}
+  if(b.hasAttribute('data-branch')){const k=b.dataset.branch;if(explorer.expanded.has(k))explorer.expanded.delete(k);else explorer.expanded.add(k);render();}
+  if(b.hasAttribute('data-item-menu')){const rect=b.getBoundingClientRect();contextMenu(b.closest('[data-item]'),rect.left,rect.bottom);}
+  if(b.dataset.op){
+    const keys=b.closest('#rf-context')?[decodeItem(menu.dataset.for)]:selectionItems();menu?.remove();
+    runExplorer(()=>explorerAction(b.dataset.op,keys));
+  }
+});
+document.addEventListener('contextmenu',e=>{const r=e.target.closest('[data-item]');if(r){e.preventDefault();contextMenu(r,e.clientX,e.clientY);}});
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){$('rf-context')?.remove();return;}
+  if(!document.querySelector('.rf-explorer')||document.querySelector('dialog[open]')||e.target.closest('textarea,input:not([type=checkbox]),select,[contenteditable=true]')||!(e.ctrlKey||e.metaKey)||window.getSelection()?.toString())return;
+  const key=e.key.toLowerCase(),scope=explorerScope();
+  if(!libWritable())return;
+  if(['x','c'].includes(key)&&explorer.selection.size){
+    e.preventDefault();explorer.clipboard={scope,items:selectionItems(),action:key==='x'?'move':'copy'};toast('Selection ready to paste');
+  }else if(key==='v'&&explorer.clipboard?.scope===scope){
+    e.preventDefault();const clip=explorer.clipboard;runExplorer(async()=>{await transferItems(clip.action,clip.items,currentDest());if(clip.action==='move')explorer.clipboard=null;});
+  }
+});
+document.addEventListener('dragstart',e=>{
+  const row=e.target.closest('[data-item]');if(!row||!libWritable())return;
+  explorer.drag=explorer.selection.has(row.dataset.item)?selectionItems():[decodeItem(row.dataset.item)];
+  e.dataTransfer.setData('text/plain',row.dataset.item);e.dataTransfer.effectAllowed='copyMove';
+});
+function clearHighlight(){document.querySelectorAll('.rf-over').forEach(el=>el.classList.remove('rf-over'));}
+document.addEventListener('dragover',e=>{
+  if(!explorer.drag)return;
+  const el=e.target.closest('[data-dest]');clearHighlight();
+  if(!el||!validDestination(explorer.drag,destination(el)))return;
+  e.preventDefault();e.dataTransfer.dropEffect=e.altKey?'copy':'move';el.classList.add('rf-over');
+});
+document.addEventListener('dragleave',e=>{if(!e.target.contains(e.relatedTarget))e.target.closest('.rf-over')?.classList.remove('rf-over');});
+document.addEventListener('dragend',()=>{explorer.drag=null;clearHighlight();});
+document.addEventListener('drop',e=>{
+  const el=e.target.closest('[data-dest]'),items=explorer.drag;
+  if(!items||!el)return;
+  e.preventDefault();clearHighlight();explorer.drag=null;
+  const dest=destination(el);if(validDestination(items,dest))runExplorer(()=>transferItems(e.altKey?'copy':'move',items,dest));
+});
+
 const projectSpace={project:'',collection:''};
 const projectTools=['Writing','Qualitative analysis','Data analysis'];
 const starters={'Start blank':[],'By theme':['Sources','Themes','Writing'],'By chapter':['Chapter 1','Chapter 2','Chapter 3'],'By study or experiment':['Study design','Modelling','Validation','Results'],'By work phase':['Literature Review','Investigation','Analysis','Manuscript']};
@@ -230,13 +471,14 @@ const taskCollection=t=>String(t.task_group||'').split(' / ')[0];
 const projectInfo=()=>state.data.projectDetails?.find(p=>p.name===projectSpace.project)||{};
 function projectCollections(project){
   const settings=state.data.projectDetails?.find(p=>p.name===project);
-  return [...new Set([...(settings?.collections||[]),...(state.data.libraryCollections||[]).filter(c=>c.project===project).map(c=>c.name),
+  return [...new Set([...(settings?.collections||[]),...(state.data.folders||[]).filter(f=>f.project===project).map(f=>f.collection),...state.data.notes.filter(n=>n.project===project).map(n=>n.collection),...(state.data.libraryCollections||[]).filter(c=>c.project===project).map(c=>c.name),
     ...state.data.tasks.filter(t=>t.project===project).map(taskCollection),
     ...state.data.files.filter(f=>fileOrganization(f).projects?.includes(project)).flatMap(f=>projectFileCollections(f,project))].filter(Boolean))];
 }
 function projectMaterials(f){
   const {project,collection}=projectSpace;
   if(!project)return true;
+  if(Object.hasOwn(fileOrganization(f).excludedCollections||{},project)&&projectFiles(f,project))return !collection||projectFileCollections(f,project).includes(collection);
   if(projectFiles(f,project)&&(!collection||projectFileCollections(f,project).includes(collection)))return true;
   return state.data.tasks.some(t=>t.project===project&&(!collection||taskCollection(t)===collection)&&t.attachment_ids?.includes(f.id));
 }
@@ -252,6 +494,7 @@ function spaceButton(action,label,value='',style='tiny-btn'){
 }
 function chooseSpace(project='',collection=''){
   if(project!==projectSpace.project||collection!==projectSpace.collection){
+    explorer.folder=null;explorer.selection.clear();
     Object.assign(projectSpace,{project,collection});resetBoardFilters();selectedTasks.clear();state.selectedFiles=[];
     state.activeReviewFileId=null;state.libSearch='';state.libStatusFilter=state.libPhaseFilter='All';
     state.messages=[];state.pendingActions=[];state.proposalId=null;
@@ -286,20 +529,20 @@ function projectDirectory(){
 function projectHeader(){
   const {project,collection}=projectSpace,info=projectInfo(),tabs=[['project','Overview'],['tasks','Tasks'],['files','Materials'],['notes','Notes']];
   for(const [page,tool] of [['writing','Writing'],['qualitative','Qualitative analysis'],['analysis','Data analysis']])if(info.tools?.includes(tool))tabs.push([page,tool]);
-  return '<header class="project-header"><div>'+spaceButton('workspace','Projects','projects','text-link')+' / '+spaceButton('overview',project,'','text-link')+(collection?' / '+esc(collectionLabel(collection)):'')+
-    '</div><div class="project-line"><h1>'+esc(project)+'</h1>'+spaceButton('tab','Ask AI','agent')+(libWritable()?spaceButton('settings','Project settings')+renameButton('project',project,'Rename project')+spaceButton('delete-project','Delete project',project,'tiny-btn danger'):'')+'</div>'+
-    '<label>Collection <select class="field" id="shared-collection"><option value="">All collections</option>'+projectCollections(project).map(n=>'<option value="'+esc(n)+'" '+(n===collection?'selected':'')+'>'+esc(collectionLabel(n))+'</option>').join('')+'</select></label>'+(collection&&libWritable()?collectionDeleteButton(collection):'')+
-    '<nav class="project-tabs">'+tabs.map(([page,label])=>spaceButton('tab',label,page,'tiny-btn'+(page===state.page?' chosen':''))).join('')+'</nav></header>';
+  const active=tabs.find(([page])=>page===state.page)?.[1]||'Ask AI';
+  const actions=spaceButton('tab','Ask AI','agent')+(libWritable()?spaceButton('settings','Project settings')+renameButton('project',project,'Rename project')+spaceButton('delete-project','Delete project',project,'tiny-btn danger'):'');
+  return `<header class="project-header"><nav aria-label="Breadcrumb" class="rf-path">${spaceButton('workspace','Projects','projects','text-link')} / <span data-dest="" data-fid="">${spaceButton('overview',project,'','text-link')}</span> / <b>${esc(active)}</b></nav>
+    <div class="project-line"><h1>${esc(project)}</h1><details class="rf-menu"><summary>Actions ▾</summary><div>${actions}</div></details></div>
+    <div class="rf-tabline"><nav aria-label="Project views" class="project-tabs">${tabs.map(([page,label])=>spaceButton('tab',label,page,'tiny-btn'+(page===state.page?' chosen':''))).join('')}</nav>
+    <label>Collection <select class="field" id="shared-collection"><option value="">All collections</option>${projectCollections(project).map(n=>'<option value="'+esc(n)+'" '+(n===collection?'selected':'')+'>'+esc(collectionLabel(n))+'</option>').join('')}</select></label></div></header>`;
 }
 function projectOverview(){
-  const {project,collection}=projectSpace,info=projectInfo(),names=projectCollections(project);
+  const {project,collection}=projectSpace,info=projectInfo();
   const tasks=state.data.tasks.filter(t=>t.project===project&&(!collection||taskCollection(t)===collection));
   const files=state.data.files.filter(projectMaterials),notes=state.data.notes.filter(projectNote);
   const activity=state.data.activities.filter(a=>({task:tasks,file:files,note:notes}[a.record_kind]||[]).some(i=>i.id===a.record_id)).slice(0,6);
   const upcoming=tasks.filter(t=>t.status!=='Done').sort((a,b)=>(a.due_date||'9999').localeCompare(b.due_date||'9999')).slice(0,6);
-  return '<section class="card panel">'+(info.objective?'<p>'+esc(info.objective)+'</p>':'')+'<div class="project-line"><h2>'+esc(collectionLabel(collection)||'Collections')+'</h2>'+(libWritable()?spaceButton('collection','Add collection'):'')+'</div>'+
-    (collection?'<p>'+tasks.length+' tasks · '+files.length+' materials · '+notes.length+' notes</p>'+files.slice(0,5).map(f=>recordLink('file',f.id)).join(' ')+notes.slice(0,5).map(n=>recordLink('note',n.id)).join(' '):
-    '<div class="project-grid">'+names.map(n=>'<div class="project-card">'+spaceButton('select',collectionLabel(n),n,'project-title')+(libWritable()?collectionDeleteButton(n):'')+'</div>').join('')+'</div>'+(names.length?'':'<p>Add a collection for a theme, chapter, study or phase.</p>'))+'</section>'+
+  return (info.objective?'<p>'+esc(info.objective)+'</p>':'')+
     '<div class="two-col section-spacer"><section class="card panel"><h2>Upcoming work</h2>'+ (upcoming.map(t=>'<p>'+recordLink('task',t.id)+' '+esc(t.due_date||'')+'</p>').join('')||'<p>No upcoming tasks.</p>')+'</section>'+
     '<section class="card panel"><h2>Recent activity</h2>'+(activity.length?activityRows(activity):'<p>No activity in this selection yet.</p>')+'</section></div>';
 }
@@ -474,7 +717,7 @@ document.addEventListener('click',e=>{
   if(['create','collection','settings'].includes(action)&&libWritable())projectForm(action);
 });
 document.addEventListener('change',e=>{
-  if(e.target.id==='shared-collection'){chooseSpace(projectSpace.project,e.target.value);writePersonal('last-project',{...projectSpace});render();}
+  if(e.target.id==='shared-collection'){explorer.folder=null;explorer.selection.clear();chooseSpace(projectSpace.project,e.target.value);writePersonal('last-project',{...projectSpace});render();}
 });
 
 function renderSidebar(){
@@ -486,7 +729,7 @@ function renderSidebar(){
 }
 let navigationScope = '', locationKey = '', navigationDepth = 0;
 function workspaceLocation(){
-  const page=state.page,loc={page,space:{...projectSpace}};
+  const page=state.page,loc={page,space:{...projectSpace},folder:explorer.folder};
   if(['tasks','mine'].includes(page))Object.assign(loc,{view:boardView,filters:{search:state.search,filter:state.filter,phaseFilter:state.phaseFilter,quickFilter:state.quickFilter},assigneeFilter,dueFilter,openOnly});
   if(['notes','writing'].includes(page)) Object.assign(loc,{editor:notebookView.open,expanded:[...notebookView.expanded],note:draftPage?.id||0});
   if(['analysis','qualitative'].includes(page)){const a=analysisDraft();loc.entry=labEntry.get(a)||'';loc.pane=labPanes.get(a)||'Figure';}
@@ -499,6 +742,7 @@ function applyLocation(loc) {
   chooseSpace(state.data.libraryProjects?.includes(saved.project)?saved.project:'',saved.project?saved.collection||'':'');
   if(projectSpace.collection&&!projectCollections(projectSpace.project).includes(projectSpace.collection))chooseSpace(projectSpace.project,'');
   if(!projectSpace.project&&loc.page==='project')loc={page:'projects'};
+  explorer.folder=loc.folder||null;
   state.page=loc.page;
   if(['tasks','mine'].includes(loc.page)){
     boardView=loc.view||'List';Object.assign(state,loc.filters||{});assigneeFilter=loc.assigneeFilter??null;dueFilter=!!loc.dueFilter;openOnly=!!loc.openOnly;
@@ -627,9 +871,20 @@ function folderPanel(){
     [['task',state.data.tasks.filter(t=>(!project||t.project===project)&&(!collection||taskCollection(t)===collection))],['note',state.data.notes.filter(projectNote)],['file',state.data.files.filter(projectMaterials)]].map(([k,items])=>'<optgroup label="'+k+'">'+items.filter(r=>!records.some(i=>i[k+'_id']===r.id)).map(r=>'<option value="'+k+'-'+r.id+'">'+esc(k==='note'?notebookMetaTitle(r):r.title||r.original_name)+'</option>').join('')+'</optgroup>').join('')+'</select></label> <button class="tiny-btn">Add to folder</button></form>':'')+'</details>';
 }
 function notebookMetaTitle(note){
-  const meta=String(note.body||'').match(/<!-- ResearchFlow notebook (.*?) -->/);
-  if(meta){try{return JSON.parse(meta[1]).title||'Untitled note';}catch{}}
-  return String(note.body||'Note').slice(0,80);
+  const body=String(note?.body||'');
+  const meta=body.match(/<!--\s*ResearchFlow notebook (.*?)\s*-->/s);
+  if(meta){try{const title=JSON.parse(meta[1]).title;if(title)return cleanPreview(title);}catch{}}
+  return cleanPreview(body).split(/\r?\n/).find(line=>line.trim())||'Untitled note';
+}
+function cleanPreview(value){
+  return String(value||'').replace(/<!--[\s\S]*?(?:-->|$)/g,'').replace(/^---\s*\n[\s\S]*?\n---(?:\n|$)/,'').trim();
+}
+function activityTitle(a){
+  if(a.record_kind==='note'&&/^Added research note:/i.test(a.description)){
+    const note=state.data.notes.find(n=>n.id===a.record_id);
+    return 'Added research note: '+(note?notebookMetaTitle(note):cleanPreview(a.description.replace(/^Added research note:\s*/i,'' )).split('\n')[0]||'Notebook entry');
+  }
+  return cleanPreview(a.description);
 }
 async function folderAction(action,value){
   const id=folderView.id,folder=state.data.folders.find(f=>f.id===id);
@@ -662,6 +917,8 @@ function render() {
     activity: 'Activity timeline',
     team: 'Team'
   };
+  $('breadcrumb-current').parentElement.hidden=!!projectSpace.project;
+  $('content').classList.toggle('rf-project',!!projectSpace.project);
   $('breadcrumb-current').textContent = names[state.page] || 'Overview';
   document.querySelectorAll('#navigation .nav-link').forEach(b=>b.classList.toggle('active',b.dataset.value===(projectSpace.project?'projects':state.page)));
   if(projectSpace.project)Object.assign(libraryState(),{project:projectSpace.project,collection:projectSpace.collection,browseFiles:true});
@@ -671,14 +928,14 @@ function render() {
       overview: overviewPage,
       tasks: tasksPage,
       agent: agentPage,
-      files: filesPage,
-      notes: notesPage,
+      files: projectSpace.project?explorerPage:filesPage,
+      notes: projectSpace.project?explorerPage:notesPage,
       analysis: analysisPage,
       activity: activityPage,
       team: teamPage
     }[state.page] || overviewPage
   )();
-  if(!['activity','team','agent'].includes(state.page)){const heading=$('content').querySelector('.project-header,.page-header,.library-heading');if(heading)heading.insertAdjacentHTML('afterend',folderPanel());else $('content').insertAdjacentHTML('afterbegin',folderPanel());}
+  if(!projectSpace.project&&!['activity','team','agent'].includes(state.page)){const heading=$('content').querySelector('.project-header,.page-header,.library-heading');if(heading)heading.insertAdjacentHTML('afterend',folderPanel());else $('content').insertAdjacentHTML('afterbegin',folderPanel());}
   const reportBody = $('content').querySelector('[data-report-body]');
   if (reportBody) loadPhaseReport(reportBody);
   if(['analysis','qualitative'].includes(state.page)) drawAnalysis();
@@ -1681,7 +1938,7 @@ function recordLink(kind, id) {
   const rows = {task: state.data.tasks, file: state.data.files, note: state.data.notes}[kind];
   const row = rows?.find(r => r.id === id);
   if (!row) return '';
-  const label = row.title || row.original_name || (unpackNote(row.body).title||unpackNote(row.body).body).slice(0,65);
+  const label = row.title || row.original_name || notebookMetaTitle(row);
   return `<button type="button" class="tiny-btn" data-record="${kind}" data-record-id="${id}">${esc(label)}</button>`;
 }
 
@@ -1692,7 +1949,7 @@ function relatedNotes(key, id) {
 
 function recordHistory(kind, id) {
   const rows = state.data.activities.filter(a => a.record_kind === kind && a.record_id === id);
-  return rows.length ? `<details><summary>Recent activity (${rows.length})</summary>${rows.map(a => `<p>${timeDate(a.created_at)} · ${esc(a.actor_name)} · ${esc(a.description)}</p>`).join('')}</details>` : '';
+  return rows.length ? `<details><summary>Recent activity (${rows.length})</summary>${rows.map(a => `<p>${timeDate(a.created_at)} · ${esc(a.actor_name)} · ${esc(activityTitle(a))}</p>`).join('')}</details>` : '';
 }
 
 function recordOptions(rows, field) {
@@ -2011,7 +2268,7 @@ function activityRows(rows) {
   return rows
     .map(
       a =>
-        `<div class="timeline-entry"><span class="timeline-avatar">${esc(initials(a.actor_name))}</span><div><strong>${esc(a.description)}</strong><p>${esc(a.actor_name || 'Workspace')} · ${timeDate(a.created_at)}</p>${recordLink(a.record_kind,a.record_id)}</div></div>`
+        `<div class="timeline-entry"><span class="timeline-avatar">${esc(initials(a.actor_name))}</span><div><strong>${esc(activityTitle(a))}</strong><p>${esc(a.actor_name || 'Workspace')} · ${timeDate(a.created_at)}</p>${recordLink(a.record_kind,a.record_id)}</div></div>`
     )
     .join('');
 }
@@ -2542,6 +2799,7 @@ document.addEventListener('click', async e => {
       const note=state.data.notes.find(n=>n.id===id);
       if(fromSearch&&!projectNote(note))chooseSpace(note.project||'',note.collection||'');
       goto('notes');
+      if(projectSpace.project){showExplorerNote(note);return;}
       Object.assign(notebookView,{query:'',type:'',source:''});notebookView.expanded.add(id);render();$('note-' + id)?.focus();
     }
     return;

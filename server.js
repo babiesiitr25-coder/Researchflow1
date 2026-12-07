@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { installExplorerSchema, registerExplorer } from './project-items.js';
 import express from 'express';
 import session from 'express-session';
 import connectPgSimple from 'connect-pg-simple';
@@ -223,6 +224,7 @@ async function initialize() {
   await q(`CREATE TABLE IF NOT EXISTS research_folders(id serial PRIMARY KEY,workspace_id integer NOT NULL REFERENCES workspaces ON DELETE CASCADE,project text NOT NULL,collection text NOT NULL,parent integer REFERENCES research_folders ON DELETE CASCADE,name text NOT NULL);
     CREATE UNIQUE INDEX IF NOT EXISTS folder_names ON research_folders(workspace_id,project,collection,coalesce(parent,0),lower(name));
     CREATE TABLE IF NOT EXISTS folder_items(folder_id integer NOT NULL REFERENCES research_folders ON DELETE CASCADE,task_id integer REFERENCES tasks ON DELETE CASCADE,note_id integer REFERENCES notes ON DELETE CASCADE,file_id integer REFERENCES research_files ON DELETE CASCADE,CHECK(num_nonnulls(task_id,note_id,file_id)=1),UNIQUE(folder_id,task_id),UNIQUE(folder_id,note_id),UNIQUE(folder_id,file_id))`);
+  await installExplorerSchema(q);
   await q(`CREATE TABLE IF NOT EXISTS file_comments(id serial PRIMARY KEY,file_id int NOT NULL REFERENCES research_files ON DELETE CASCADE,author_id int REFERENCES users,body text NOT NULL,x real,y real); CREATE INDEX IF NOT EXISTS file_comments_file ON file_comments(file_id,id)`);
   await q(`ALTER TABLE library_projects ADD COLUMN IF NOT EXISTS labels jsonb NOT NULL DEFAULT '{}', ADD COLUMN IF NOT EXISTS objective text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS tools text[] NOT NULL DEFAULT ARRAY['Data analysis'],
@@ -867,6 +869,8 @@ app.post('/api/library/organization', required, async (req,res,next)=>{
   }catch(e){next(e);}
 });
 
+registerExplorer(app,{required,transaction,activity});
+
 app.post('/api/folders',required,async(req,res,next)=>{
   const {action,id,parent=null,name,project='',collection='',kind,record}=req.body,ws=req.workspaceId;
   const invalid=msg=>Object.assign(Error(msg),{status:400});
@@ -1133,21 +1137,21 @@ app.get('/api/dashboard', required, async (req, res, next) => {
         [wsId]
       ),
       q(
-        `SELECT n.id,n.project,n.collection,n.revision,n.source_id,n.task_id,n.body,n.created_at,u.name AS author_name,ARRAY(SELECT source_id FROM note_source_links WHERE note_id=n.id) AS source_ids,ARRAY(SELECT task_id FROM note_task_links WHERE note_id=n.id) AS task_ids
+        `SELECT n.id,n.project,n.collection,coalesce(n.modified_at,n.created_at) AS modified_at,n.revision,n.source_id,n.task_id,n.body,n.created_at,u.name AS author_name,ARRAY(SELECT source_id FROM note_source_links WHERE note_id=n.id) AS source_ids,ARRAY(SELECT task_id FROM note_task_links WHERE note_id=n.id) AS task_ids
          FROM notes n LEFT JOIN users u ON u.id=n.author_id
          WHERE n.workspace_id=$1
-         ORDER BY n.created_at DESC LIMIT 100`,
+         ORDER BY n.created_at DESC`,
         [wsId]
       ),
       q(
         `SELECT f.id,f.original_name,f.mime_type,f.bytes,f.created_at,
-                COALESCE((SELECT max(a.created_at) FROM activities a WHERE a.workspace_id=f.workspace_id
-                  AND a.record_kind='file' AND a.record_id=f.id), f.created_at) AS modified_at,
+                GREATEST(f.modified_at,COALESCE((SELECT max(a.created_at) FROM activities a WHERE a.workspace_id=f.workspace_id
+                  AND a.record_kind='file' AND a.record_id=f.id), f.created_at)) AS modified_at,
                 f.reading_status,f.project_phase,f.tags,f.citation_meta,f.user_notes,f.ai_review_data,
                 u.name AS uploader_name
          FROM research_files f LEFT JOIN users u ON u.id=f.uploaded_by
          WHERE f.workspace_id=$1
-         ORDER BY f.created_at DESC LIMIT 200`,
+         ORDER BY f.created_at DESC`,
         [wsId]
       ),
       q(
@@ -1174,7 +1178,7 @@ app.get('/api/dashboard', required, async (req, res, next) => {
     ]);
     res.json({
       velocity:(await q("SELECT phase,count(DISTINCT task_id)::int completed FROM task_status_events WHERE workspace_id=$1 AND status='Done' AND created_at>=now()-interval '7 days' GROUP BY phase",[wsId])).rows,
-      folders:(await q('SELECT id,project,collection,parent,name FROM research_folders WHERE workspace_id=$1 ORDER BY lower(name),id',[wsId])).rows,
+      folders:(await q('SELECT id,project,collection,parent,name,modified_at FROM research_folders WHERE workspace_id=$1 ORDER BY lower(name),id',[wsId])).rows,
       folderItems:(await q('SELECT i.* FROM folder_items i JOIN research_folders f ON f.id=i.folder_id WHERE f.workspace_id=$1',[wsId])).rows,
       removedCollectionSuggestions:(await q('SELECT name FROM removed_collection_suggestions WHERE workspace_id=$1',[wsId])).rows.map(r=>r.name),
       libraryReset:(await q("SELECT EXISTS(SELECT 1 FROM activities WHERE workspace_id=$1 AND record_kind='library_reset') AS done",[wsId])).rows[0].done,
@@ -1241,6 +1245,13 @@ function normalTask(payload, partial = false) {
   return out;
 }
 
+async function placeCreatedItem(c,req,kind,id){
+  if(!req.body.folderId)return;
+  const r=await c.query(`INSERT INTO folder_items(folder_id,${kind}_id) SELECT id,$1 FROM research_folders
+    WHERE id=$2 AND workspace_id=$3 AND project=$4 AND collection=$5 RETURNING folder_id`,
+    [id,req.body.folderId,req.workspaceId,req.body.project,req.body.collection||'']);
+  if(!r.rowCount)throw Object.assign(Error('Destination folder changed'),{status:409});
+}
 async function checkRecord(client, table, workspace, id) {
   if (id == null) return;
   if (!Number.isSafeInteger(id) || id < 1) throw new Error('Invalid linked record');
@@ -1384,7 +1395,8 @@ app.post('/api/notes', required, async (req, res, next) => {
         [wsId, body, req.session.userId, sourceId, taskId,req.body.project||null,req.body.collection||null]
       );
       await saveNoteLinks(c,wsId,r.rows[0].id,body,sourceId,taskId);
-      await activity(c, wsId, req.session.userId, 'Added research note: ' + body.slice(0, 90), 'note', r.rows[0].id);
+      await placeCreatedItem(c,req,'note',r.rows[0].id);
+      await activity(c, wsId, req.session.userId, 'Added research note: ' + body.replace(/<!--[\s\S]*?(?:-->|$)/g,'').trim().split('\n')[0].slice(0,160), 'note', r.rows[0].id);
       return r.rows[0];
     });
     res.status(201).json(created);
@@ -1517,6 +1529,7 @@ app.post('/api/files', required, uploads.single('file'), async (req, res, next) 
          RETURNING id,original_name,mime_type,bytes,created_at,reading_status,project_phase,tags,citation_meta,user_notes,ai_review_data`,
         [wsId, original, req.file.mimetype || 'application/octet-stream', req.file.size, req.file.buffer, req.session.userId, task?.phase || phase,metadata,tags]
       );
+      await placeCreatedItem(c,req,'file',r.rows[0].id);
       if (task) await c.query('INSERT INTO task_sources(task_id,source_id,task_upload) VALUES($1,$2,true)', [task.id,r.rows[0].id]);
       await activity(c, wsId, req.session.userId, 'Uploaded file: ' + original, 'file', r.rows[0].id);
       return r.rows[0];
