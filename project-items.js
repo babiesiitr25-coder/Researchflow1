@@ -144,7 +144,7 @@ export function registerExplorer(app,{required,transaction,activity}) {
     for(const change of changes){
       const {kind,id}=change;
       change.after=await location(ctx,kind,id);
-      records.push({kind,...(await query(`SELECT ${columns[kind]} FROM ${tables[kind]} WHERE id=$1`,[id]))[0]});
+      records.push({kind,location:change.after,...(await query(`SELECT ${columns[kind]} FROM ${tables[kind]} WHERE id=$1`,[id]))[0]});
       await ctx.log((copy?'Copied ':'Moved ')+kind+' to '+(collection||project),kind,id);
     }
     let undo=null;
@@ -175,6 +175,17 @@ export function registerExplorer(app,{required,transaction,activity}) {
       const current=await location(ctx,kind,id);
       const [same]=await query('SELECT $1::jsonb=$2::jsonb AS ok',[JSON.stringify(current),JSON.stringify(after)]);
       if(!same.ok)throw issue('An item has moved again. Undo cancelled.',409);
+    }
+    // Validate the restored graph, including folders reorganised after the move.
+    const graph=new Map((await query('SELECT id,parent,collection FROM research_folders WHERE workspace_id=$1 AND project=$2 FOR UPDATE',[ws,project])).map(f=>[f.id,f]));
+    for(const change of entry.changes)if(change.kind==='folder')graph.set(change.id,{id:change.id,...change.before});
+    for(const f of graph.values()){
+      const seen=new Set();
+      for(let node=f;node;node=graph.get(node.parent)){
+        if(seen.has(node.id)||node.parent&&graph.get(node.parent)?.collection!==node.collection)
+          throw issue('The original folder hierarchy changed. Undo cancelled.',409);
+        seen.add(node.id);
+      }
     }
     for(const {kind,id,before} of entry.changes)await setLocation(ctx,kind,id,before);
     await ctx.log('Undid item move');
